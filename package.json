@@ -1,0 +1,20 @@
+{
+  "name": "autoqa",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Ego-first AI-driven Web automated testing platform",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "test": "node --test dist/tests/**/*.test.js",
+    "test:unit": "npm run build && node --test dist/tests/**/*.test.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2"
+  }
+}
