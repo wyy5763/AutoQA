@@ -1,0 +1,74 @@
+export type TestStatus = "passed" | "failed" | "skipped" | "blocked";
+export type Severity = "critical" | "high" | "medium" | "low";
+export type RiskLevel = "safe" | "caution" | "destructive";
+
+export interface TestStep {
+  id: string;
+  action: string;
+  target?: string;
+  value?: unknown;
+  timeoutMs?: number;
+  description?: string;
+}
+
+export interface TestCase {
+  id: string;
+  title: string;
+  project: string;
+  environment: string;
+  priority: "P0" | "P1" | "P2" | "P3";
+  risk: RiskLevel;
+  tags?: string[];
+  preconditions?: string[];
+  steps: TestStep[];
+  assertions: AssertionSpec[];
+}
+
+export type AssertionSpec =
+  | { type: "text"; expected: string; mode?: "contains" | "equals"; target?: string }
+  | { type: "url"; expected: string; mode?: "contains" | "equals" }
+  | { type: "visible"; target: string }
+  | { type: "not-visible"; target: string }
+  | { type: "count"; target: string; expected: number };
+
+export interface StepResult {
+  stepId: string;
+  status: TestStatus;
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  message?: string;
+  data?: unknown;
+}
+
+export interface AssertionResult {
+  assertion: AssertionSpec;
+  status: "passed" | "failed";
+  message: string;
+  actual?: unknown;
+  expected?: unknown;
+}
+
+export interface TestResult {
+  caseId: string;
+  title: string;
+  project: string;
+  environment: string;
+  status: TestStatus;
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  steps: StepResult[];
+  assertions: AssertionResult[];
+  evidence: EvidenceRecord[];
+  error?: string;
+}
+
+export interface EvidenceRecord {
+  id: string;
+  kind: "screenshot" | "snapshot" | "console" | "network" | "trace" | "other";
+  path?: string;
+  capturedAt: string;
+  description?: string;
+  metadata?: Record<string, unknown>;
+}
