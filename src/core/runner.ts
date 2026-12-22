@@ -93,16 +93,16 @@ async function executeStep(page: EgoPageAdapter, step: TestCase["steps"][number]
     case "goto": {
       const url = String(step.value ?? step.target ?? "");
       if (!url) throw new Error(`Step ${step.id}: goto requires a URL`);
-      await page.goto(/^https?:\/\//i.test(url) || !baseUrl ? url : new URL(url, baseUrl).toString(), { timeoutMs });
+      await page.goto(/^https?:\/\//i.test(url) || !baseUrl ? url : new URL(url, baseUrl).toString(), timeoutMs === undefined ? {} : { timeoutMs });
       return;
     }
     case "click":
       if (!step.target) throw new Error(`Step ${step.id}: click requires target`);
-      await page.click(step.target, { timeoutMs });
+      await page.click(step.target, timeoutMs === undefined ? {} : { timeoutMs });
       return;
     case "fill":
       if (!step.target) throw new Error(`Step ${step.id}: fill requires target`);
-      await page.fill(step.target, String(step.value ?? ""), { timeoutMs });
+      await page.fill(step.target, String(step.value ?? ""), timeoutMs === undefined ? {} : { timeoutMs });
       return;
     case "wait":
       if (!step.target) throw new Error(`Step ${step.id}: wait requires a text target`);
