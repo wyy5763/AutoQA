@@ -10,8 +10,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "tsc",
-    "test": "node --test dist/tests/**/*.test.js",
-    "test:unit": "npm run build && node --test dist/tests/**/*.test.js"
+    "test": "npm run build && node --test dist/tests/*.test.js",
+    "test:unit": "npm test"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
