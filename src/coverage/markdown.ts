@@ -33,6 +33,24 @@ function formatMappingEvidence(mapping: CoverageMapping): string {
     .replace(/\|/g, "\\|");
 }
 
+function tableCell(value: unknown): string {
+  return String(value ?? "-")
+    .replace(/\|/g, "\\|")
+    .replace(/\r?\n/g, " ");
+}
+
+function listWithLimit<T>(
+  items: T[],
+  limit: number,
+  render: (item: T) => string
+): string[] {
+  const lines = items.slice(0, limit).map(render);
+  if (items.length > limit) {
+    lines.push(`- ... 其余 ${items.length - limit} 项详见 JSON 报告`);
+  }
+  return lines;
+}
+
 export function renderCoverageGapMarkdown(report: CoverageReport): string {
   const summary = report.summary;
   const lines: string[] = [];
@@ -77,6 +95,56 @@ export function renderCoverageGapMarkdown(report: CoverageReport): string {
     `- 执行证据：记录 ${report.executionDataSummary.totalRecords}（可信 ${report.executionDataSummary.trustedRecords}，未信任 ${report.executionDataSummary.untrustedRecords}，孤儿 ${report.executionDataSummary.orphanRecords}，时间异常 ${report.executionDataSummary.timeAnomalyRecords}）· legacy 用例 ${report.executionDataSummary.legacyCases}（信任 ${report.executionDataSummary.legacyTrustedCases}）`
   );
   lines.push("");
+  const audit = report.audit;
+  if (audit !== undefined) {
+    lines.push("## 审计结论");
+    lines.push("");
+    lines.push(`- 结论：**${audit.conclusion.label}**（${audit.conclusion.status}）`);
+    lines.push(
+      `- 数据完整性：${audit.integrityStatus.valid ? "通过" : `存在问题（${audit.integrityStatus.issueCount}，阻塞 ${audit.integrityStatus.blockingIssueCount}）`} · 正式统计：${audit.integrityStatus.formalStatsEligible ? "可用" : "不可用"}`
+    );
+    lines.push("- 判定依据：");
+    for (const reason of audit.conclusion.reasons) {
+      lines.push(`  - ${reason}`);
+    }
+    lines.push("");
+    lines.push("## 项目概览");
+    lines.push("");
+    lines.push("| 项目 | 值 |");
+    lines.push("|---|---|");
+    lines.push(`| 项目 | ${tableCell(audit.overview.project || "-")} |`);
+    lines.push(`| 环境 | ${tableCell(audit.overview.env || "-")} |`);
+    lines.push(`| 审计时间 | ${tableCell(audit.overview.auditTime)} |`);
+    lines.push(`| 数据版本/校验摘要 | ${tableCell(audit.overview.dataVersion)} |`);
+    lines.push(
+      `| 数据来源 | ${tableCell(
+        audit.overview.dataSources
+          .map(
+            (source) =>
+              `${source.role}: ${source.path}${source.sha256 ? ` (sha256:${source.sha256}${source.bytes !== undefined ? `, ${source.bytes} bytes` : ""})` : source.bytes !== undefined ? ` (${source.bytes} bytes)` : ""}`
+          )
+          .join("；") || "-"
+      )} |`
+    );
+    lines.push(`| 功能数量 | ${audit.overview.featureCount}（基线 ${audit.overview.baselineFeatureCount}） |`);
+    lines.push(`| 需求数量 | ${audit.overview.requirementCount} |`);
+    lines.push(`| 测试用例数量 | ${audit.overview.caseCount} |`);
+    lines.push(
+      `| 执行记录数量 | ${audit.overview.executionRecordCount}（legacy 用例 ${audit.overview.legacyExecutionCaseCount}） |`
+    );
+    lines.push(`| 映射数量 | ${audit.overview.mappingCount} |`);
+    lines.push("");
+    lines.push("## 覆盖率指标（审计口径）");
+    lines.push("");
+    lines.push("| 指标 | 覆盖数量（分子） | 总数量（分母） | 覆盖率 | 计算口径 | 数据完整性状态 |");
+    lines.push("|---|---:|---:|---:|---|---|");
+    for (const metric of audit.metrics) {
+      lines.push(
+        `| ${tableCell(metric.label)} | ${metric.numerator} | ${metric.denominator}（${tableCell(metric.denominatorKey)}） | ${metric.value}% | ${tableCell(metric.formula)} | ${tableCell(metric.integrityStatus === "valid" ? "有效" : "阻塞")}：${tableCell(metric.integrityNote)} |`
+      );
+    }
+    lines.push("");
+  }
 
   if (report.recommendations.length > 0) {
     lines.push("## 建议");
@@ -197,6 +265,149 @@ export function renderCoverageGapMarkdown(report: CoverageReport): string {
       lines.push(
         `| ${requirement.id} | ${requirement.title} | ${requirement.caseCount} | ${requirement.missingCaseIds.join("、") || "-"} | ${issues.join("、")} | ${requirement.bestPageFeatureScore} | ${formatLinkedCases(requirement.linkedCases)} |`
       );
+    }
+    lines.push("");
+  }
+
+  if (audit !== undefined) {
+    lines.push("## 覆盖明细");
+    lines.push("");
+    lines.push(`### 已覆盖功能（${audit.details.coveredFeatures.length}）`);
+    lines.push("");
+    if (audit.details.coveredFeatures.length === 0) {
+      lines.push("无。");
+    } else {
+      lines.push("| ID | 功能 | 类型 | 页面 | 状态 | 已确认映射用例 | 执行状态 |");
+      lines.push("|---|---|---|---|---|---|---|");
+      for (const feature of audit.details.coveredFeatures.slice(0, 200)) {
+        lines.push(
+          `| ${tableCell(feature.id)} | ${tableCell(feature.label)} | ${tableCell(typeLabel(feature.type))} | ${tableCell(feature.route || "-")} | ${tableCell(feature.status)} | ${tableCell(feature.confirmedCaseIds.join("、") || "-")} | ${tableCell(feature.executionStatus)} |`
+        );
+      }
+      if (audit.details.coveredFeatures.length > 200) {
+        lines.push(`| ... | 其余 ${audit.details.coveredFeatures.length - 200} 项详见 JSON 报告 | - | - | - | - | - |`);
+      }
+    }
+    lines.push("");
+    lines.push(`### 未覆盖功能（${audit.details.uncoveredFeatures.length}）`);
+    lines.push("");
+    if (audit.details.uncoveredFeatures.length === 0) {
+      lines.push("无。");
+    } else {
+      lines.push("| ID | 功能 | 类型 | 页面 | 状态 | 待审核用例 | 原因 |");
+      lines.push("|---|---|---|---|---|---|---|");
+      for (const feature of audit.details.uncoveredFeatures.slice(0, 200)) {
+        lines.push(
+          `| ${tableCell(feature.id)} | ${tableCell(feature.label)} | ${tableCell(typeLabel(feature.type))} | ${tableCell(feature.route || "-")} | ${tableCell(feature.status)} | ${tableCell(feature.pendingCaseIds.join("、") || "-")} | ${tableCell(feature.reason)} |`
+        );
+      }
+      if (audit.details.uncoveredFeatures.length > 200) {
+        lines.push(`| ... | 其余 ${audit.details.uncoveredFeatures.length - 200} 项详见 JSON 报告 | - | - | - | - | - |`);
+      }
+    }
+    lines.push("");
+    lines.push(`### 已覆盖需求（${audit.details.coveredRequirements.length}）`);
+    lines.push("");
+    lines.push("| 需求 | 标题 | 匹配功能 | 关联用例数 | 已执行 | 通过 |");
+    lines.push("|---|---|---|---:|---|---|");
+    for (const requirement of audit.details.coveredRequirements.slice(0, 200)) {
+      lines.push(
+        `| ${tableCell(requirement.id)} | ${tableCell(requirement.title)} | ${tableCell(requirement.matchedFeatureIds.join("、") || "-")} | ${requirement.caseCount} | ${tableCell(requirement.executedCaseIds.join("、") || "-")} | ${tableCell(requirement.passedCaseIds.join("、") || "-")} |`
+      );
+    }
+    lines.push("");
+    lines.push(`### 未覆盖需求（${audit.details.uncoveredRequirements.length}）`);
+    lines.push("");
+    if (audit.details.uncoveredRequirements.length === 0) {
+      lines.push("无。");
+    } else {
+      lines.push("| 需求 | 标题 | 用例数 | 无用例 | 页面未观测 |");
+      lines.push("|---|---|---:|---|---|");
+      for (const requirement of audit.details.uncoveredRequirements) {
+        lines.push(
+          `| ${tableCell(requirement.id)} | ${tableCell(requirement.title)} | ${requirement.caseCount} | ${requirement.withoutCases ? "是" : "否"} | ${requirement.notObserved ? "是" : "否"} |`
+        );
+      }
+    }
+    lines.push("");
+    lines.push(`### 已执行用例（${audit.details.executedCases.length}）`);
+    lines.push("");
+    if (audit.details.executedCases.length === 0) {
+      lines.push("无。");
+    } else {
+      lines.push("| 用例 | 标题 | 状态 | 可信 | 来源 | runId | 关联功能 |");
+      lines.push("|---|---|---|---|---|---|---|");
+      for (const item of audit.details.executedCases.slice(0, 200)) {
+        lines.push(
+          `| ${tableCell(item.id)} | ${tableCell(item.title)} | ${tableCell(item.status)} | ${item.trusted ? "是" : "否"} | ${tableCell(item.source ?? "-")} | ${tableCell(item.runId ?? "-")} | ${tableCell(item.linkedFeatureIds.join("、") || "-")} |`
+        );
+      }
+      if (audit.details.executedCases.length > 200) {
+        lines.push(`| ... | 其余 ${audit.details.executedCases.length - 200} 项详见 JSON 报告 | - | - | - | - | - |`);
+      }
+    }
+    lines.push("");
+    lines.push(`### 未执行用例（${audit.details.notExecutedCases.length}）`);
+    lines.push("");
+    if (audit.details.notExecutedCases.length === 0) {
+      lines.push("无。");
+    } else {
+      lines.push("| 用例 | 标题 | 需求 | 状态 |");
+      lines.push("|---|---|---|---|");
+      for (const item of audit.details.notExecutedCases.slice(0, 200)) {
+        lines.push(
+          `| ${tableCell(item.id)} | ${tableCell(item.title)} | ${tableCell(item.req ?? "-")} | ${tableCell(item.status)} |`
+        );
+      }
+      if (audit.details.notExecutedCases.length > 200) {
+        lines.push(`| ... | 其余 ${audit.details.notExecutedCases.length - 200} 项详见 JSON 报告 | - | - |`);
+      }
+    }
+    lines.push("");
+    lines.push("### 未建立可信映射的对象");
+    lines.push("");
+    lines.push(
+      `- 未建立可信映射功能：${audit.details.untrustedMappingObjects.features.length} 个`
+    );
+    lines.push(...listWithLimit(audit.details.untrustedMappingObjects.features, 100, (feature) => `  - ${feature.id} ${feature.label}（${feature.status}）${feature.pendingCaseIds.length > 0 ? `，待审候选 ${feature.pendingCaseIds.join("、")}` : ""}`));
+    lines.push(
+      `- 无已确认映射关联的用例：${audit.details.untrustedMappingObjects.casesWithoutTrustedMapping.length} 个${audit.details.untrustedMappingObjects.casesWithoutTrustedMapping.length > 0 ? `（${audit.details.untrustedMappingObjects.casesWithoutTrustedMapping.slice(0, 100).join("、")}${audit.details.untrustedMappingObjects.casesWithoutTrustedMapping.length > 100 ? "…" : ""}）` : ""}`
+    );
+    lines.push("");
+
+    lines.push("## 映射证据");
+    lines.push("");
+    if (audit.mappingEvidence.length === 0) {
+      lines.push("无映射记录。");
+    } else {
+      lines.push("| 源对象 ID | 目标对象 ID | 映射类型 | 映射方式 | 置信度 | 可信状态 | 人工确认 |");
+      lines.push("|---|---|---|---|---:|---|---|");
+      for (const item of audit.mappingEvidence.slice(0, 200)) {
+        lines.push(
+          `| ${tableCell(item.sourceObjectId)} | ${tableCell(item.targetObjectId)} | ${tableCell(item.mappingTypeLabel)} | ${tableCell(item.method)} | ${item.confidence} | ${tableCell(item.trustStatus)} | ${item.manuallyConfirmed ? `是${item.confirmedBy ? `（${tableCell(item.confirmedBy)}）` : ""}` : "否"} |`
+        );
+      }
+      if (audit.mappingEvidence.length > 200) {
+        lines.push(`| ... | 其余 ${audit.mappingEvidence.length - 200} 条详见 JSON 报告 | - | - | - | - | - |`);
+      }
+    }
+    lines.push("");
+
+    lines.push("## 异常清单");
+    lines.push("");
+    if (audit.anomalies.length === 0) {
+      lines.push("无异常。");
+    } else {
+      lines.push("| 类别 | 级别 | 代码 | 对象 | 说明 |");
+      lines.push("|---|---|---|---|---|");
+      for (const anomaly of audit.anomalies.slice(0, 200)) {
+        lines.push(
+          `| ${tableCell(anomaly.category)} | ${tableCell(anomaly.severity)} | ${tableCell(anomaly.code)} | ${tableCell(anomaly.objectIds.join("、") || "-")} | ${tableCell(anomaly.message)} |`
+        );
+      }
+      if (audit.anomalies.length > 200) {
+        lines.push(`| ... | 其余 ${audit.anomalies.length - 200} 条详见 JSON 报告 | - | - | - |`);
+      }
     }
     lines.push("");
   }

@@ -2,6 +2,10 @@ name: AutoQA CI (unit)
 
 # Fast, Ego-independent validation. Live Ego tests auto-skip when `ego-browser`
 # is absent; real browser runs live in the separate `ego-live.yml` workflow.
+# A TAP-based job summary reports passed/failed/skipped counts, skip reasons,
+# whether the real-project audit executed (GitHub-hosted runners have no
+# tester-bak data, so it is explicitly reported as NOT executed when missing),
+# and that Ego Live is not executed by this workflow.
 
 on:
   push:
@@ -21,4 +25,23 @@ jobs:
           cache: npm
       - run: npm install
       - run: npm run typecheck
-      - run: npm test
+      - name: Build
+        run: npm run build
+      - name: Run unit tests (TAP)
+        id: tests
+        shell: bash
+        run: |
+          set -o pipefail
+          node --test --test-reporter=tap dist/tests/*.test.js 2>&1 | tee test-output.tap
+      - name: Publish test and audit summary
+        if: always()
+        shell: bash
+        env:
+          TESTS_OUTCOME: ${{ steps.tests.outcome }}
+        run: |
+          node scripts/ci-report.mjs \
+            --tap-file test-output.tap \
+            --workflow unit \
+            --tests-outcome "$TESTS_OUTCOME" \
+            --real-audit-dir "../tester-bak/reports/习思三期" \
+            --ego-live "未执行（本 workflow 仅运行单元测试；真实 Ego Live 在 ego-live.yml 单独执行）"

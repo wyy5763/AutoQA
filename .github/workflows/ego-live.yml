@@ -4,7 +4,9 @@ name: AutoQA Ego Live
 # (ci.yml) because GitHub-hosted runners do not ship Ego Lite. Without
 # `ego-browser` in PATH the live tests auto-skip and smoke steps are skipped;
 # point `runner` at a self-hosted Windows runner with Ego Lite installed to
-# execute them for real.
+# execute them for real. The final summary step always runs and reports
+# passed/failed/skipped counts, skip reasons, whether the real-project audit
+# executed, and whether Ego Live actually ran.
 
 on:
   workflow_dispatch:
@@ -43,11 +45,40 @@ jobs:
             "available=false" >> $env:GITHUB_OUTPUT
             Write-Host "ego-browser is not installed on this runner; live tests will auto-skip."
           }
+      - name: Build
+        run: npm run build
       - name: Unit tests + live tests (live tests auto-skip when Ego is absent)
-        run: npm test
+        id: tests
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem -Path dist/tests -Filter *.test.js | Sort-Object Name | ForEach-Object { $_.FullName })
+          $output = & node --test --test-reporter=tap @files
+          $code = $LASTEXITCODE
+          $output | Set-Content -Path test-output.tap -Encoding utf8
+          $output | ForEach-Object { Write-Host $_ }
+          exit $code
       - name: P5.3 real Ego smoke (explore + execute + Run Store + trusted coverage)
+        id: smoke_p53
         if: steps.ego.outputs.available == 'true' && (github.event_name != 'workflow_dispatch' || inputs.run_smoke)
         run: npm run smoke:p53
       - name: P5 real Ego smoke (explore + coverage + supplemental candidates)
+        id: smoke_p5
         if: steps.ego.outputs.available == 'true' && (github.event_name != 'workflow_dispatch' || inputs.run_smoke)
         run: npm run smoke:p5
+      - name: Publish test and audit summary
+        if: always()
+        shell: pwsh
+        env:
+          TESTS_OUTCOME: ${{ steps.tests.outcome }}
+          EGO_AVAILABLE: ${{ steps.ego.outputs.available }}
+          SMOKE_P53_OUTCOME: ${{ steps.smoke_p53.outcome }}
+          SMOKE_P5_OUTCOME: ${{ steps.smoke_p5.outcome }}
+        run: |
+          node scripts/ci-report.mjs `
+            --tap-file test-output.tap `
+            --workflow ego-live `
+            --tests-outcome "$env:TESTS_OUTCOME" `
+            --ego-available "$env:EGO_AVAILABLE" `
+            --smoke-p53-outcome "$env:SMOKE_P53_OUTCOME" `
+            --smoke-p5-outcome "$env:SMOKE_P5_OUTCOME" `
+            --real-audit-dir "../tester-bak/reports/习思三期"

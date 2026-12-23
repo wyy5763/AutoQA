@@ -216,6 +216,33 @@ npm run cli -- coverage \
   --md artifacts/coverage/coverage-gap.md \
   --html artifacts/coverage/coverage-gap.html
 
+# P5.3.2: real-project coverage audit (trusted vs raw, baseline check, checksums).
+# Missing real data exits 2 and is reported as NOT executed (no fabricated data).
+npm run audit:p532
+
+# P5.3.2: mapping accuracy sampling + annotation + accuracy report
+npm run cli -- sample-mappings \
+  --feature-map ../tester-bak/reports/习思三期/page-baseline.json \
+  --requirements ../tester-bak/reports/习思三期/test-matrix.json \
+  --allow-text-similarity true --allow-legacy-executions true \
+  --size 20 --seed 20261223
+npm run cli -- sample-mappings \
+  --feature-map ../tester-bak/reports/习思三期/page-baseline.json \
+  --requirements ../tester-bak/reports/习思三期/test-matrix.json \
+  --size 20 --seed 20261223 \
+  --annotate <sampleId>=正确 --annotate <sampleId>=错误 --note "人工复核"
+npm run cli -- mapping-accuracy
+
+# P5.3.2: execution history integrity audit and migration (dry-run first)
+npm run cli -- integrity \
+  --matrix ../tester-bak/reports/习思三期/test-matrix.json
+npm run cli -- migrate-executions \
+  --matrix ../tester-bak/reports/习思三期/test-matrix.json \
+  --out-dir artifacts/p532-integrity/migrated --dry-run
+npm run cli -- migrate-executions \
+  --matrix ../tester-bak/reports/习思三期/test-matrix.json \
+  --out-dir artifacts/p532-integrity/migrated
+
 # Caution/destructive cases require explicit opt-in plus an approval id
 npm run cli -- run cases/cleanup.json \
   --base-url https://staging.example \
@@ -317,7 +344,7 @@ Safety filters skip non-HTTP links, asset/download extensions, and destructive/l
 
 See [docs/test-case-dsl.md](docs/test-case-dsl.md) for the full DSL v0.3 reference.
 
-## Coverage gap analysis and supplemental cases (P5 / P5.1 / P5.2 / P5.3 / P5.3.1)
+## Coverage gap analysis and supplemental cases (P5 / P5.1 / P5.2 / P5.3 / P5.3.1 / P5.3.2)
 
 `src/coverage/` ports tester-bak's coverage workflow into AutoQA without browser dependencies:
 
@@ -332,6 +359,13 @@ See [docs/test-case-dsl.md](docs/test-case-dsl.md) for the full DSL v0.3 referen
 - **Unified execution records and Run Store (P5.3 / P5.3.1)**: engine-independent `TestExecutionRecord` (`runId`, `caseId`, `status`, `startedAt`, `finishedAt`, `engine`, `source`, `evidence`, environment...) with normalized status/source, `recordFromTestResult()` conversion from AutoQA results, and `ExecutionRecordStore` (mirrors `FileResultStore`: `<runsDir>/<project>/<runId>/execution-record.json`, filterable by project/batch/case/feature/status/source/time). `save()` refuses to overwrite an existing `runId` (identical saves are idempotent; conflicting records throw `Duplicate execution runId ...`), preserving execution history. `--executions <file>` (repeatable) and `--runs-dir <dir>` feed records into analysis; trusted records override legacy `lastResult`/`lastExecuted`.
 - **Five trusted metrics and formal statistics (P5.3)**: `mappingCoverage`, `executionCoverage`, `featurePassCoverage` (denominator `consideredFeatures`), `caseExecutionCoverage` (denominator `totalCases`) and `executedCasePassRate` (denominator `executedCases`), plus `summary.totals`, `metricDenominators`, per-feature `trust`, per-case `caseExecutions`, `mappingSummary`, `executionDataSummary`, `lineage` and `formalStats` (`eligible` only when no error-level integrity issues, i.e. `blockingIssueCount === 0`). New integrity codes cover duplicate/conflicting mappings, unknown mapping/execution targets, untrusted execution sources, time anomalies and duplicate run ids.
 - **Markdown/HTML reports (P5.3)**: `coverage-gap.md` adds the mapping review queue (pending/rejected) and execution evidence chain; `--html <file>` renders a self-contained HTML report with five metric cards, review queue, integrity issues, gaps, weak matches, evidence chain and requirement issues.
+- **Audit hardening (P5.3.2)**:
+  - Run Store writes are atomic and exclusive (`writeFileExclusiveAtomic`: temp + `link` publish), concurrent saves of the same `runId` yield at most one record, identical re-saves are idempotent, conflicting content is refused, corrupt/unsupported records fail explicitly, and `scanExecutionRecords()` reports structured issues/duplicates without dropping history.
+  - Every `CoverageReport` now carries an `audit` layer: `overview` (data sources with SHA-256, data version), five metrics with numerator/denominator/formula/integrity status, coverage details, mapping evidence, anomaly inventory (duplicate execution, missing object, invalid/ambiguous mapping, corrupt record, unknown result, data inconsistency) and a four-state conclusion (`pass`/`risk`/`fail`/`insufficient`, never based on coverage percentage alone). Markdown/HTML render the corresponding audit sections.
+  - `autoqa audit` (and `npm run audit:p532`) runs the real-project coverage audit: configurable report dir (`--report-dir` / `AUTOQA_TESTER_BAK_REPORT` / `AUTOQA_REAL_AUDIT_REPORT`), explicit failure (`exit 2`, NOT executed) when real data is missing, trusted vs raw statistics, P5.3.1 baseline comparison and legacy-report difference notes without altering computed results.
+  - `autoqa sample-mappings` / `autoqa mapping-accuracy` generate reproducible stratified mapping samples across requirement/feature/case/step-assertion/execution relations, persist human annotations (`correct`/`incorrect`/`unsure`) separately and compute accuracy without counting unannotated samples as correct or promoting untrusted mappings.
+  - `autoqa integrity` / `autoqa migrate-executions` check and migrate legacy matrix / runs-dir / Run Store history: duplicate `runId`, missing objects, invalid results/timestamps, unknown fields, project cross-talk, corrupt records quarantined (never deleted), backup, dry-run, before/after stats, idempotent re-runs, conflict refusal and post-migration integrity re-check.
+  - CI (`ci.yml` / `ego-live.yml`) publishes TAP-based job summaries with Passed/Failed/Skipped counts, skip reasons, explicit real-project-audit execution status (marked NOT executed when real data is absent) and explicit Ego Live execution status.
 - **Safety**: candidate generation is dry-run only and never modifies case files or matrices; write/high-write/unknown candidates are not auto-executed; candidates are never counted as coverage and need human review.
 
 See [docs/coverage.md](docs/coverage.md) for the full data model, options and matching rules.
@@ -360,6 +394,7 @@ See [docs/coverage.md](docs/coverage.md) for the full data model, options and ma
 - [x] P5.2 Coverage engine refinement (multi-case aggregation, latest execution record priority, configurable coverage policy with `--policy`/strategy flags and denominators, requirement→feature→case three-layer links)
 - [x] P5.3 Coverage trust and auditability (typed mappings with review status/evidence, trust policy and generalized-label protection, unified execution records + `ExecutionRecordStore`, five trusted metrics with fixed denominators, formal-stat gating, mapping review queue, execution evidence chain, self-contained HTML report)
 - [x] P5.3.1 Trust hardening (conservative default trust policy with explicit legacy opt-in, higher step/assertion threshold, non-overwriting Run Store history with idempotent saves and duplicate visibility, broader generic/table-label protection, real tester-bak 习思三期 migration audit via `audit:p531` / `tests/real-project-coverage.test.ts`)
+- [x] P5.3.2 Coverage audit hardening (atomic Run Store writes/concurrency/corruption diagnostics, coverage audit report layer with four-state conclusion and details/evidence/anomalies, real-project audit CLI with missing-data failure and baseline comparison, seeded mapping sampling + human annotation accuracy, execution history integrity/migration with dry-run/backup/quarantine/idempotency/post-integrity, CI TAP summaries with explicit real-audit and Ego Live status)
 - [ ] Agent orchestration (P6–P8: judgment integration, six-stage workflow, knowledge base)
 
 ## Safety and correctness

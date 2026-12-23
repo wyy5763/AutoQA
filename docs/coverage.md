@@ -589,13 +589,75 @@ Candidates are **not** counted as coverage; only existing cases contribute to ma
 - **Accuracy checks**: 0 generalized-label confirmed mappings; `状态` features (`PF-100`, `PF-131`), numeric labels (`1`/`2`/`3`), and table columns (`作品名称`/`评分`/`上传时间`) are never trusted by text similarity; all confirmed mappings have confidence in `[0.725, 0.93]`; every requirement has existing linked cases (`withoutCases=0`).
 - **Comparison with the old tester-bak report**: old `coverage-gap.json` reported `covered=112`, `ambiguous=4`; P5.3.1 opt-in reports `covered=86`, `ambiguous=30` because 26 generalized/table-label features are now protected instead of counted as covered.
 
+## P5.3.2 coverage audit hardening
+
+P5.3.2 adds traceability, sampling, execution-history integrity/migration and CI reporting without changing the five trusted metric definitions or the P5.3.1 conservative defaults.
+
+### Run Store atomic writes and diagnostics (`src/coverage/execution/run-store.ts`)
+
+- `writeFileExclusiveAtomic(filePath, content, hooks?)` writes to a dot-prefixed `.tmp` file (`open(..., "wx")` → write → `sync` → close), then publishes with `link()` so creation is exclusive; `EEXIST` reports `"exists"`, and filesystems without hard links fall back to `open(filePath, "wx")` only after successful temp writing. Temp files are always removed in `finally`, and interrupted/failed writes leave no target file and no `.tmp` leftovers.
+- `ExecutionRecordStore.save()` uses the exclusive write: identical content for an existing `runId` is idempotent (`"unchanged"`), different content throws `Duplicate execution runId ...` without overwriting, and corrupt/unsupported-schema existing records throw explicit errors instead of being replaced. Concurrent processes saving the same `runId` produce at most one valid record; different `runId`s never share files.
+- `ExecutionRecordStore.scan(filter?)` / `scanExecutionRecords(baseDir, filter?)` return `{ files, records, issues, duplicateRunIds }` without throwing; issue codes include `invalid-json`, `invalid-record`, `unsupported-schema`, `unreadable`, `not-a-run`, `conversion-failed`, `duplicate-run-id`. Duplicate `runId` records are kept and reported per file rather than silently dropped. `preview(record)` returns non-destructive `create` / `unchanged` / `conflict` / `invalid` actions used by migration dry-run.
+- `loadExecutionRecordsFromRunsDir()` keeps all records, preserves its warning wording and also emits structured `diagnostics` (including both duplicate files for a repeated `runId`).
+
+### Coverage audit report layer (`src/coverage/audit.ts`)
+
+`CoverageReport.audit` is built by `buildCoverageAudit()` and rendered into Markdown/HTML alongside the existing sections:
+
+| Field | Content |
+| --- | --- |
+| `overview` | project, env, auditTime, dataVersion (`sha256:<16 hex>`), data sources (role/path/optional sha256/bytes), feature/requirement/case/execution/mapping counts |
+| `metrics` | Five trusted metrics with `numerator`, `denominator`, `value`, `formula`, `denominatorKey`, `integrityStatus` (`valid`/`blocked`) and `integrityNote` |
+| `integrityStatus` | `{ valid, issueCount, blockingIssueCount, formalStatsEligible }` |
+| `details` | covered/uncovered features, covered/uncovered requirements, executed/not-executed cases, untrusted mapping objects (features without trusted mapping, cases without linked feature) |
+| `mappingEvidence` | One row per mapping: source/target ids and types, mapping type, method, confidence, review status, trust status (`trusted`/`untrusted`/`rejected`), manual confirmation metadata, evidence descriptions |
+| `anomalies` | Categories: `duplicate-execution`, `missing-object`, `invalid-mapping`, `ambiguous-mapping`, `corrupt-record`, `unknown-execution-result`, `data-inconsistency` |
+| `conclusion` | `status` + `label` + `reasons` + `criteria`; four states: `pass` (通过), `risk` (有风险), `fail` (不通过), `insufficient` (数据不足，无法判断) |
+
+The conclusion never relies on coverage percentage alone: blocking integrity issues or corrupt-record errors yield `fail`; empty data or zero confirmed mappings/trusted evidence yield `insufficient`; any pending mappings, ambiguous mappings, untrusted/legacy-untrusted records, unmapped features, unexecuted cases, failed/error/unknown cases or warnings yield `risk`; only clean verified data yields `pass`. Markdown gains `## 审计结论`, `## 项目概览`, `## 覆盖率指标（审计口径）`, `## 覆盖明细`, `## 映射证据`, `## 异常清单`; HTML gains matching sections. Reports without `audit` (hand-written JSON) remain renderable.
+
+### Real-project coverage audit CLI (`autoqa audit`)
+
+- Report directory resolution: `--report-dir` (or positional) → `AUTOQA_TESTER_BAK_REPORT` → `AUTOQA_REAL_AUDIT_REPORT` → `../tester-bak/reports/习思三期`.
+- Reads real `page-baseline.json` and `test-matrix.json` (plus optional `coverage-gap.json`), records each input's path/bytes/sha256/mtime and a data version derived from those hashes. Missing required files throw `RealAuditDataMissingError`/exit code `2` and are explicitly reported as **NOT executed**; no simulated data is produced.
+- Computes trusted stats (P5.3.1 conservative defaults) and raw stats (explicit `allowTextSimilarity: true`, `allowLegacyExecutions: true`) from the real inputs, verifies generalized labels stay unconfirmed/untrusted, and recomputes the eight P5.3.1 baseline metrics (`featureCount`, `requirementCount`, `caseCount`, `legacyExecutedCases`, `legacyPassedCases`, `legacyFailedCases`, `legacyUnknownCases`, `rawMappingCandidates`). Baseline or legacy-report differences are surfaced as warnings/explanations and never modify computed results.
+- Outputs (default `artifacts/p532-real/`): `audit.json`, `audit.md` (7 sections) and `coverage/{trusted,raw}-coverage-gap.{json,md,html}`. `--baseline <file>` supplies a custom baseline; `--out`, `--md`, `--coverage-out`, `--json` control outputs. Acceptance failures exit `1`.
+
+### Mapping accuracy sampling (`autoqa sample-mappings`, `autoqa mapping-accuracy`)
+
+- Relationship families sampled (`MappingSample`): `requirement-feature`, `case-requirement`, `feature-case`, `step-assertion-feature`, `execution-case` (both unified execution records and legacy execution snapshots). Categories: `manual-confirmed`, `auto-confirmed`, `pending`, `rejected`, `unmapped`, `ambiguous`. Confidence buckets: `high` (≥0.85), `medium` (0.72–0.85), `low` (<0.72), `none` (no confidence/unmapped).
+- `sampleMappingRelations()` uses a deterministic string-seed hash (`sha256` → first 4 bytes → `mulberry32`) and round-robin stratification by `relationType|confidenceBucket|category`; the same seed, filters and size reproduce identical samples. Supports `--size` (`0` = all), `--seed`, `--relation-type`, `--mapping-type`, `--category`, `--confidence-bucket`, `--min-confidence`, `--max-confidence`, `--no-stratify`. Every sample keeps original object ids (`sourceObjectId`/`targetObjectId`), candidate ids and context. Invalid size or confidence ranges throw.
+- Human labels (`correct`/`incorrect`/`unsure`, also `正确`/`错误`/`无法判断`) are persisted to `annotations.json` via `recordSampleAnnotation()`; unknown sample ids and invalid labels are rejected. Annotations are stored separately and never mutate mappings or promote pending/untrusted mappings to confirmed.
+- Accuracy definitions: `accuracy = correct / (correct + incorrect)` (unsure excluded from denominator), `strictAccuracy = correct / annotated` (unsure counts against), `annotationRate = annotated / sampled`. Unannotated samples are never counted as correct; with no annotations `accuracy`/`strictAccuracy` are `null`. Reports include overall counts, `automatic` (`auto-confirmed` subset), `manual` (`manual-confirmed` subset) and per-bucket/per-relation-type/per-mapping-type/per-category dimensions. Default outputs live under `artifacts/p532-sampling/`.
+
+### Execution history integrity and migration (`autoqa integrity`, `autoqa migrate-executions`)
+
+`src/coverage/execution/integrity.ts` provides `auditExecutionHistory()` and `migrateExecutionHistory()`:
+
+- Integrity checks: legacy matrix readability/schema, duplicate requirement/case ids, case→missing requirement, requirement→missing case, unrecognized legacy result tokens (`legacy-unknown-result`), invalid/missing timestamps, `lastResult` vs latest `executions[]` mismatches, store corrupt records (`store-invalid-json` etc.), unknown persisted/record fields, invalid status, store project/runId path mismatches, runs-dir diagnostics, explicit record timestamp/duration/status/source/project/case/feature issues, duplicate `runId` and cross-project `runId` reuse. Unrecognized/corrupt data is listed in `quarantined` and never deleted; `summary.valid` is false when any error exists (`autoqa integrity` exits `1`; warnings/info do not fail).
+- Migration: sources are `--store-dir`, `--runs-dir` and/or `--matrix`; destination `--out-dir` (default `artifacts/p532-integrity/migrated`). Supports `--dry-run` (plans only; no files, backups or quarantine copies written), backups of existing destination files into `.backups/<timestamp>` (`--backup-dir` override), quarantine copies plus `quarantine.json` under `.quarantine/<timestamp>` (`--quarantine-dir` override), before/after statistics (`stats`, `outcomes`, `failures`), idempotent re-runs (`unchanged`), conflict refusal without overwriting existing records, and `postIntegrity` re-audit of the destination store. Source data (matrix/runs/store) is never modified. Legacy executions are only migrated when an execution timestamp is available; otherwise they are recorded in `failures` (e.g. `TC-RES-15` has no timestamp). Reports include per-project/per-status counts, failure/conflict table, quarantine manifest and acceptance result (`conflicts`, `failed` or invalid `postIntegrity` fail acceptance; exit code `1`).
+
+### CI test and audit reporting
+
+`.github/workflows/ci.yml` runs typecheck, build and the full unit suite with TAP output, then `scripts/ci-report.mjs` publishes `GITHUB_STEP_SUMMARY` with Passed/Failed/Skipped/Cancelled/Todo counts, failed names, skipped tests and exact skip reasons, whether the real-project audit executed (GitHub-hosted runners lack tester-bak data, so it is explicitly reported as **未执行** with the missing-data reason), and that Ego Live is not executed by that workflow. `.github/workflows/ego-live.yml` uses the same summary and reports Ego availability and `smoke:p53`/`smoke:p5` outcomes so Ego Live execution status is explicit.
+
+### P5.3.2 real-data drill (习思三期)
+
+- `npm run audit:p531` / `autoqa audit`: all 8 baseline metrics match (140/34/287/217/206/9/2/1715, 0 differences, acceptance passed). Trusted stats: `mappingCoverage=0%`, `executionCoverage=0%`, `featurePassCoverage=0%`, conclusion **数据不足，无法判断** (0 confirmed mappings, 1715 pending, no trusted executions). Raw stats: `mappingCoverage=61.4%`, `executionCoverage=61.4%`, `featurePassCoverage=21.4%`, `executedCasePassRate=94.9%`, `caseExecutionCoverage=75.6%`, conclusion **有风险** (pending mappings, 30 ambiguous, unexecuted cases etc.). Legacy tester-bak report warning: `covered Δ-26` (旧口径差异，仅展示，不修改结果). Input files are pinned by SHA-256 and `dataVersion`.
+- `autoqa integrity --matrix .../test-matrix.json`: `valid=true`, 287 cases, 217 legacy cases, 0 errors, 2 warnings (`TC-PC11` unrecognized `NOT_EXECUTED` result, `TC-RES-15` missing timestamp), 5 info `lastResult` mismatches (`PARTIAL` vs latest `BLOCKED`).
+- `autoqa migrate-executions --matrix .../test-matrix.json`: dry-run plans 216 records (no files written); run 1 creates 216 records, skips 70 unexecuted cases, records 1 failure (`TC-RES-15` missing timestamp) and passes post-integrity (`valid=true`, 2 unknown-result warnings for `TC-PC11`/`TC-XPT-02`); run 2 is idempotent (`unchanged=216`, backs up 216 existing files). Source matrix untouched.
+- `autoqa sample-mappings` on the real data: population 2355 samples (relation types: case-requirement 287, execution-case 217, feature-case 1743, requirement-feature 108; categories: auto-confirmed 261, pending 320, ambiguous 1713, unmapped 61; buckets: high 765, medium 1515, low 14, none 61). With `--seed 20261223 --size 12` the sample is reproducible across runs and, without annotations, accuracy is `null` (unannotated samples never counted).
+
 ## Verification
 
 ```bash
-npm test                     # includes tests/coverage.test.ts (ported tester-bak self-test, dimensions, steps/assertions, integrity, semantic gate, risk policy, P5.2 multi-case aggregation/policy/execution-record selection/three-layer links, IO/CLI tests), tests/coverage-p53.test.ts (trusted mappings/review, integrity blocking, execution-record precedence/legacy gate, trust-policy metrics and P5.3.1 conservative defaults/history protection, Run Store queries, loaders, CLI) and tests/real-project-coverage.test.ts (real 习思三期 audit; auto-skips when tester-bak data is absent)
+npm test                     # includes tests/coverage.test.ts (ported tester-bak self-test, dimensions, steps/assertions, integrity, semantic gate, risk policy, P5.2 multi-case aggregation/policy/execution-record selection/three-layer links, IO/CLI tests), tests/coverage-p53.test.ts (trusted mappings/review, integrity blocking, execution-record precedence/legacy gate, trust-policy metrics and P5.3.1 conservative defaults/history protection, Run Store queries, loaders, CLI), tests/coverage-p532.test.ts (P5.3.2 atomic Run Store/concurrency/corruption diagnostics, audit report four-state conclusion, real-project audit missing/checksum/baseline behavior, mapping sampling/annotation accuracy, execution integrity and migration dry-run/backup/quarantine/idempotency/conflicts) and tests/real-project-coverage.test.ts (real 习思三期 audit; auto-skips when tester-bak data is absent)
 npm run smoke:p5             # real Ego explore -> coverage analysis -> supplementary candidates
 npm run smoke:p53            # real Ego explore -> execute case -> Run Store -> trusted coverage report (JSON/MD/HTML)
 npm run audit:p531           # real tester-bak 习思三期 migration/association audit -> artifacts/p531-real/audit.{json,md}
+npm run audit:p532           # autoqa audit (same real audit through the CLI, exit code 2 when data missing)
+npm run integrity:p532       # autoqa integrity on the real 习思三期 matrix
+npm run migrate:p532         # autoqa migrate-executions into artifacts/p532-integrity/migrated
 ```
 
 `smoke:p53` (`examples/p53-smoke.ts`) explores `examples/explorer-site/features.html` with the live Ego adapter, executes a real DSL case, saves the run through `FileResultStore`/`ExecutionRecordStore`, loads it back with `loadExecutionRecordsFromRunsDir()`, runs `analyzeCoverageGap()` with an explicit mapping and writes `artifacts/p53-smoke/coverage-gap.{json,md,html}`; it requires `ego-browser` in `PATH`. With P5.3.1 defaults only the explicit mapping/requirement link is trusted (observed: `mappingCoverage=4.3% (1/23)`, 2 textual candidates pending), while the target feature remains trusted-mapped and passed via its real `autoqa` execution record.

@@ -20,7 +20,10 @@
     "smoke:p4": "npm run build && node dist/examples/p4-smoke.js",
     "smoke:p5": "npm run build && node dist/examples/p5-smoke.js",
     "smoke:p53": "npm run build && node dist/examples/p53-smoke.js",
-    "audit:p531": "npm run build && node dist/examples/p531-real-audit.js"
+    "audit:p531": "npm run build && node dist/examples/p531-real-audit.js",
+    "audit:p532": "npm run build && node dist/src/cli/index.js audit",
+    "integrity:p532": "npm run build && node dist/src/cli/index.js integrity --matrix ../tester-bak/reports/习思三期/test-matrix.json",
+    "migrate:p532": "npm run build && node dist/src/cli/index.js migrate-executions --matrix ../tester-bak/reports/习思三期/test-matrix.json --out-dir artifacts/p532-integrity/migrated"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

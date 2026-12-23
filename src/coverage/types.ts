@@ -432,6 +432,7 @@ export interface CoverageOptions {
   project?: string;
   env?: string;
   now?: () => Date;
+  auditContext?: CoverageAuditContext;
 }
 
 export interface CoverageCaseMatch {
@@ -616,6 +617,194 @@ export interface CoverageSummary {
   formalStatsEligible: boolean;
 }
 
+export interface CoverageAuditDataSource {
+  role: string;
+  path: string;
+  sha256?: string;
+  bytes?: number;
+}
+
+export interface CoverageAuditDiagnosticInput {
+  code: string;
+  message: string;
+  file?: string;
+  runId?: string;
+}
+
+export interface CoverageAuditContext {
+  dataVersion?: string;
+  dataSources?: CoverageAuditDataSource[];
+  diagnostics?: CoverageAuditDiagnosticInput[];
+  auditTime?: string;
+}
+
+export type CoverageMetricKey =
+  | "mappingCoverage"
+  | "executionCoverage"
+  | "featurePassCoverage"
+  | "executedCasePassRate"
+  | "caseExecutionCoverage";
+
+export interface CoverageAuditMetric {
+  key: CoverageMetricKey;
+  label: string;
+  numerator: number;
+  denominator: number;
+  value: number;
+  formula: string;
+  denominatorKey: string;
+  integrityStatus: "valid" | "blocked";
+  integrityNote: string;
+}
+
+export interface CoverageAuditOverview {
+  project: string;
+  env: string;
+  auditTime: string;
+  dataVersion: string;
+  dataSources: CoverageAuditDataSource[];
+  featureCount: number;
+  baselineFeatureCount: number;
+  requirementCount: number;
+  caseCount: number;
+  executionRecordCount: number;
+  legacyExecutionCaseCount: number;
+  mappingCount: number;
+}
+
+export interface CoverageAuditFeatureDetail {
+  id: string;
+  label: string;
+  type: string;
+  route: string;
+  status: CoverageStatus;
+  reason: string;
+  trustedMapped: boolean;
+  confirmedCaseIds: string[];
+  pendingCaseIds: string[];
+  executionStatus: FeatureTrustStatus;
+  bestCaseId: string | null;
+  bestCaseScore: number | null;
+}
+
+export interface CoverageAuditRequirementDetail {
+  id: string;
+  title: string;
+  observedInBaseline: boolean;
+  withoutCases: boolean;
+  notObserved: boolean;
+  caseCount: number;
+  matchedFeatureIds: string[];
+  linkedCaseIds: string[];
+  executedCaseIds: string[];
+  passedCaseIds: string[];
+  failedCaseIds: string[];
+}
+
+export interface CoverageAuditCaseDetail {
+  id: string;
+  title: string;
+  req: string | null;
+  status: CoverageCaseExecutionStatus;
+  trusted: boolean;
+  source: CoverageExecutionSource | null;
+  runId: string | null;
+  linkedFeatureIds: string[];
+  legacyExecuted: boolean;
+  legacyOutcome: CoverageExecutionOutcome | null;
+}
+
+export interface CoverageAuditDetail {
+  coveredFeatures: CoverageAuditFeatureDetail[];
+  uncoveredFeatures: CoverageAuditFeatureDetail[];
+  coveredRequirements: CoverageAuditRequirementDetail[];
+  uncoveredRequirements: CoverageAuditRequirementDetail[];
+  executedCases: CoverageAuditCaseDetail[];
+  notExecutedCases: CoverageAuditCaseDetail[];
+  untrustedMappingObjects: {
+    features: Array<{
+      id: string;
+      label: string;
+      status: CoverageStatus;
+      pendingCaseIds: string[];
+    }>;
+    casesWithoutTrustedMapping: string[];
+  };
+}
+
+export interface CoverageAuditMappingEvidence {
+  sourceObjectId: string;
+  targetObjectId: string;
+  sourceType: "feature";
+  targetType: "case";
+  mappingType: CoverageMappingType;
+  mappingTypeLabel: string;
+  method: CoverageMappingSource;
+  confidence: number;
+  reviewStatus: CoverageMappingReviewStatus;
+  trustStatus: "trusted" | "untrusted" | "rejected";
+  manuallyConfirmed: boolean;
+  confirmedBy: string | null;
+  confirmedAt: string | null;
+  evidence: string[];
+}
+
+export type CoverageAuditAnomalyCategory =
+  | "duplicate-execution"
+  | "missing-object"
+  | "invalid-mapping"
+  | "ambiguous-mapping"
+  | "corrupt-record"
+  | "unknown-execution-result"
+  | "data-inconsistency";
+
+export interface CoverageAuditAnomaly {
+  category: CoverageAuditAnomalyCategory;
+  severity: IntegritySeverity | "info";
+  code: string;
+  message: string;
+  objectIds: string[];
+}
+
+export type CoverageAuditConclusionStatus = "pass" | "risk" | "fail" | "insufficient";
+
+export interface CoverageAuditConclusion {
+  status: CoverageAuditConclusionStatus;
+  label: "通过" | "有风险" | "不通过" | "数据不足，无法判断";
+  reasons: string[];
+  criteria: {
+    integrityValid: boolean;
+    formalStatsEligible: boolean;
+    blockingIssueCount: number;
+    warningIssueCount: number;
+    confirmedMappings: number;
+    trustedMappedFeatures: number;
+    trustedExecutedFeatures: number;
+    trustedPassedFeatures: number;
+    trustedExecutionRecords: number;
+    legacyTrustedCases: number;
+    executedCases: number;
+    failedCases: number;
+    errorCases: number;
+    pendingMappings: number;
+  };
+}
+
+export interface CoverageAuditReport {
+  overview: CoverageAuditOverview;
+  metrics: CoverageAuditMetric[];
+  integrityStatus: {
+    valid: boolean;
+    issueCount: number;
+    blockingIssueCount: number;
+    formalStatsEligible: boolean;
+  };
+  details: CoverageAuditDetail;
+  mappingEvidence: CoverageAuditMappingEvidence[];
+  anomalies: CoverageAuditAnomaly[];
+  conclusion: CoverageAuditConclusion;
+}
+
 export interface CoverageSources {
   featureMap: string | null;
   requirements: string | null;
@@ -646,6 +835,7 @@ export interface CoverageReport {
   executionRecords: TestExecutionRecord[];
   executionDataSummary: CoverageExecutionDataSummary;
   formalStats: { eligible: boolean; blockingIssueCount: number };
+  audit: CoverageAuditReport;
   recommendations: string[];
   existingCaseIds: string[];
 }

@@ -9,6 +9,8 @@ import {
   isNoiseFeature
 } from "./matching.js";
 import { DEFAULT_SEMANTIC_THRESHOLD, normalizeSemanticSuggestion } from "./semantic.js";
+import { buildCoverageAudit } from "./audit.js";
+import type { CoverageReportWithoutAudit } from "./audit.js";
 import {
   buildDeterministicMappings,
   compareMappingPreference,
@@ -2154,7 +2156,7 @@ export function analyzeCoverageGap(input: AnalyzeCoverageInput): CoverageReport 
   const formalStatsEligible = integrity.blockingIssueCount === 0;
 
   const generatedAt = (options.now ?? (() => new Date()))().toISOString();
-  return {
+  const baseReport: CoverageReportWithoutAudit = {
     schemaVersion: 1,
     engine: "autoqa",
     generatedAt,
@@ -2250,6 +2252,8 @@ export function analyzeCoverageGap(input: AnalyzeCoverageInput): CoverageReport 
     }),
     existingCaseIds: cases.map((caseRecord) => caseRecord.id)
   };
+  const audit = buildCoverageAudit(baseReport, options.auditContext);
+  return { ...baseReport, audit };
 }
 
 function padNumber(value: number, width: number): string {

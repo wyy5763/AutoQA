@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { existsSync } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -18,6 +19,7 @@ import {
   COVERAGE_PASS_DENOMINATORS,
   COVERAGE_PASS_STRATEGIES,
   analyzeCoverageGap,
+  auditExecutionHistory,
   generateSupplementalCases,
   loadAliasConfigFile,
   loadCasesFromPaths,
@@ -25,13 +27,32 @@ import {
   loadCoveragePolicyFile,
   loadExecutionRecordsFile,
   loadExecutionRecordsFromRunsDir,
+  buildMappingAccuracyReport,
+  generateMappingSampleFile,
   loadFeatureMapFile,
   loadMappingsFile,
+  loadMappingAnnotationsFile,
+  loadMappingSampleFile,
+  loadRealAuditBaselineFile,
   loadRequirementsFile,
   loadSemanticSuggestionsFile,
+  migrateExecutionHistory,
+  MAPPING_CONFIDENCE_BUCKETS,
+  MAPPING_RELATION_TYPES,
+  MAPPING_SAMPLE_CATEGORIES,
+  recordSampleAnnotation,
   renderCoverageGapHtml,
   renderCoverageGapMarkdown,
-  renderSupplementalCasesMarkdown
+  renderExecutionIntegrityMarkdown,
+  renderExecutionMigrationMarkdown,
+  renderMappingAccuracyMarkdown,
+  renderMappingSampleChecklistMarkdown,
+  renderRealProjectAuditMarkdown,
+  renderSupplementalCasesMarkdown,
+  resolveRealAuditReportDir,
+  runRealProjectAudit,
+  RealAuditDataMissingError,
+  saveMappingAnnotationsFile
 } from "../coverage/index.js";
 import type {
   CoverageCase,
@@ -45,7 +66,15 @@ import type {
   CoverageReport,
   CoverageRequirement,
   CoverageTrustPolicy,
+  ExecutionIntegrityOptions,
+  ExecutionIntegrityReport,
+  ExecutionMigrationOptions,
+  ExecutionMigrationReport,
   FeatureMapInput,
+  MappingConfidenceBucket,
+  MappingRelationType,
+  MappingSampleCategory,
+  MappingSamplingOptions,
   SupplementOptions,
   TestExecutionRecord
 } from "../coverage/index.js";
@@ -60,6 +89,11 @@ Usage:
   autoqa explore <start-url> [options]
   autoqa coverage [options]
   autoqa supplement [options]
+  autoqa audit [options]
+  autoqa sample-mappings [coverage inputs] [options]
+  autoqa mapping-accuracy [options]
+  autoqa integrity [options]
+  autoqa migrate-executions [options]
   autoqa --help
 
 Commands:
@@ -70,6 +104,11 @@ Commands:
   explore   Explore a real site into a persisted feature map
   coverage  Analyze requirement/page/case coverage gaps from a feature map
   supplement Generate candidate supplemental test cases for coverage gaps
+  audit     Run the real-project coverage audit (trusted vs raw stats, baseline check)
+  sample-mappings Generate a seeded mapping sample checklist, annotate samples and compute accuracy
+  mapping-accuracy Compute a mapping accuracy report from an existing sample + annotation file
+  integrity Check execution history integrity (legacy matrix, run store, runs dir) and report issues/quarantine
+  migrate-executions Migrate legacy/runs/records execution history into a Run Store with backup and dry-run
 
 Run options:
   --base-url <url>         Base URL for relative goto steps
@@ -146,6 +185,70 @@ Supplement options:
   --json                   Print the candidate JSON
   (coverage options above are also accepted in direct analysis mode)
   Candidate generation is dry-run only and never modifies existing case files.
+
+Audit options (real-project coverage audit):
+  --report-dir <dir>       tester-bak style report directory containing page-baseline.json and test-matrix.json
+                           (default: env AUTOQA_TESTER_BAK_REPORT / AUTOQA_REAL_AUDIT_REPORT, else ../tester-bak/reports/习思三期)
+  --baseline <file>        Optional baseline JSON ({ name, project, metrics: { featureCount, ... } })
+  --project <name>         Project label override
+  --out <file>             Audit JSON output (default artifacts/p532-real/audit.json)
+  --md <file>              Audit Markdown output (default alongside --out)
+  --coverage-out <dir>     Directory for trusted/raw coverage reports (default <out-dir>/coverage)
+  --json                   Print the full audit report JSON
+  Missing real data exits with code 2 and is reported as NOT executed; no simulated data is used.
+
+Mapping sampling options (sample-mappings; accepts coverage input options above):
+  --feature-map/--requirements/--cases/--mappings/--executions/--runs-dir and trust flags as in coverage
+  --size <n>               Samples to draw (0 = all, default 50)
+  --seed <value>           Deterministic random seed (default 20261223)
+  --relation-type <t>      Filter relation type: requirement-feature | case-requirement | feature-case | step-assertion-feature | execution-case (repeatable)
+  --mapping-type <t>       Filter mapping type (repeatable/comma separated)
+  --category <c>           Filter sample category: manual-confirmed | auto-confirmed | pending | rejected | unmapped | ambiguous (repeatable)
+  --confidence-bucket <b>  Filter confidence bucket: high | medium | low | none (repeatable)
+  --min-confidence <n>     Minimum mapping confidence (0-1, inclusive)
+  --max-confidence <n>     Maximum mapping confidence (0-1, inclusive)
+  --no-stratify            Disable round-robin stratification across relation/bucket/category
+  --sample-out <file>      Sample checklist JSON (default artifacts/p532-sampling/mapping-samples.json)
+  --checklist-md <file>    Sample checklist Markdown (default alongside --sample-out)
+  --annotations <file>     Human annotation file (default artifacts/p532-sampling/annotations.json)
+  --annotate <id=label>    Record a human annotation: correct | incorrect | unsure (repeatable; 正确/错误/无法判断 also accepted)
+  --note <text>            Note for --annotate
+  --annotator <name>       Annotator name for --annotate
+  --report-out <file>      Accuracy report JSON (default artifacts/p532-sampling/mapping-accuracy.json)
+  --report-md <file>       Accuracy report Markdown (default alongside --report-out)
+  --json                   Print the accuracy report JSON
+  Annotations never promote untrusted mappings; unannotated samples are never counted as correct.
+
+Mapping accuracy options (mapping-accuracy):
+  --samples <file>         Sample checklist JSON from sample-mappings
+  --annotations <file>     Annotation file
+  --out <file>             Accuracy JSON output (default artifacts/p532-sampling/mapping-accuracy.json)
+  --md <file>              Accuracy Markdown output (default alongside --out)
+  --json                   Print the accuracy report JSON
+
+Execution integrity options (integrity):
+  --store-dir <dir>        Execution record Run Store directory to scan
+  --runs-dir <dir>         AutoQA runs directory to inspect (run.json/result.json)
+  --matrix <file>          Legacy tester-bak test-matrix.json to inspect
+  --project <name>         Project label override
+  --out <file>             Integrity JSON output (default artifacts/p532-integrity/history-integrity.json)
+  --md <file>              Integrity Markdown output (default alongside --out)
+  --json                   Print the full integrity report JSON
+  At least one of --store-dir/--runs-dir/--matrix is required. Invalid history (errors) exits with code 1.
+
+Execution migration options (migrate-executions):
+  --store-dir <dir>        Source execution record Run Store directory
+  --runs-dir <dir>         Source AutoQA runs directory
+  --matrix <file>          Legacy tester-bak test-matrix.json
+  --out-dir <dir>          Destination Run Store directory (default artifacts/p532-integrity/migrated)
+  --dry-run                Plan only; do not write any records or backups
+  --backup-dir <dir>       Existing destination backup directory (default <out-dir>/.backups/<timestamp>)
+  --quarantine-dir <dir>   Quarantine copy directory (default <out-dir>/.quarantine/<timestamp>)
+  --project <name>         Project label override
+  --report-out <file>      Migration report JSON output (default artifacts/p532-integrity/migration.json)
+  --report-md <file>       Migration report Markdown output (default alongside --report-out)
+  --json                   Print the full migration report JSON
+  At least one of --store-dir/--runs-dir/--matrix is required. Failed migration exits with code 1.
 `;
 
 async function main(argv: string[]): Promise<void> {
@@ -177,6 +280,21 @@ async function main(argv: string[]): Promise<void> {
       return;
     case "supplement":
       await supplementCommand(rest);
+      return;
+    case "audit":
+      await auditCommand(rest);
+      return;
+    case "sample-mappings":
+      await sampleMappingsCommand(rest);
+      return;
+    case "mapping-accuracy":
+      await mappingAccuracyCommand(rest);
+      return;
+    case "integrity":
+      await integrityCommand(rest);
+      return;
+    case "migrate-executions":
+      await migrateExecutionsCommand(rest);
       return;
     default:
       console.error(`Unknown command: ${command}\n`);
@@ -736,9 +854,581 @@ async function supplementCommand(args: string[]): Promise<void> {
   printSupplementSummary(result, outPath, mdPath);
 }
 
+async function auditCommand(args: string[]): Promise<void> {
+  const parsed = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      "report-dir": { type: "string" },
+      baseline: { type: "string" },
+      project: { type: "string" },
+      out: { type: "string" },
+      md: { type: "string" },
+      "coverage-out": { type: "string" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" }
+    }
+  });
+  if (parsed.values.help) {
+    console.log(USAGE);
+    return;
+  }
+  const reportDir = resolveRealAuditReportDir({
+    reportDir: parsed.values["report-dir"] ?? parsed.positionals[0]
+  });
+  const options: Parameters<typeof runRealProjectAudit>[0] = { reportDir };
+  if (parsed.values.baseline !== undefined) {
+    options.baseline = await loadRealAuditBaselineFile(
+      path.resolve(process.cwd(), parsed.values.baseline)
+    );
+  }
+  if (parsed.values.project !== undefined) options.project = parsed.values.project;
+  let result: Awaited<ReturnType<typeof runRealProjectAudit>>;
+  try {
+    result = await runRealProjectAudit(options);
+  } catch (cause) {
+    if (cause instanceof RealAuditDataMissingError) {
+      console.error(cause.message);
+      process.exitCode = 2;
+      return;
+    }
+    throw cause;
+  }
+  const { outPath, mdPath } = resolveOutputPair(
+    parsed.values,
+    path.join("artifacts", "p532-real", "audit.json")
+  );
+  await mkdir(path.dirname(outPath), { recursive: true });
+  await mkdir(path.dirname(mdPath), { recursive: true });
+  await writeFile(outPath, `${JSON.stringify(result.report, null, 2)}\n`, "utf8");
+  await writeFile(mdPath, `${renderRealProjectAuditMarkdown(result.report)}\n`, "utf8");
+  const coverageOutDir =
+    parsed.values["coverage-out"] !== undefined
+      ? path.resolve(process.cwd(), parsed.values["coverage-out"])
+      : path.join(path.dirname(outPath), "coverage");
+  await mkdir(coverageOutDir, { recursive: true });
+  const outputs = {
+    trustedJson: path.join(coverageOutDir, "trusted-coverage-gap.json"),
+    trustedMd: path.join(coverageOutDir, "trusted-coverage-gap.md"),
+    trustedHtml: path.join(coverageOutDir, "trusted-coverage-gap.html"),
+    rawJson: path.join(coverageOutDir, "raw-coverage-gap.json"),
+    rawMd: path.join(coverageOutDir, "raw-coverage-gap.md"),
+    rawHtml: path.join(coverageOutDir, "raw-coverage-gap.html")
+  };
+  await writeFile(outputs.trustedJson, `${JSON.stringify(result.trustedCoverage, null, 2)}\n`, "utf8");
+  await writeFile(
+    outputs.trustedMd,
+    renderCoverageGapMarkdown(result.trustedCoverage),
+    "utf8"
+  );
+  await writeFile(
+    outputs.trustedHtml,
+    renderCoverageGapHtml(result.trustedCoverage),
+    "utf8"
+  );
+  await writeFile(outputs.rawJson, `${JSON.stringify(result.rawCoverage, null, 2)}\n`, "utf8");
+  await writeFile(outputs.rawMd, renderCoverageGapMarkdown(result.rawCoverage), "utf8");
+  await writeFile(outputs.rawHtml, renderCoverageGapHtml(result.rawCoverage), "utf8");
+  if (parsed.values.json) {
+    console.log(JSON.stringify(result.report, null, 2));
+  } else {
+    printRealAuditSummary(result.report, outPath, mdPath, coverageOutDir, outputs);
+  }
+  if (!result.report.acceptance.passed) process.exitCode = 1;
+}
+
+function printRealAuditSummary(
+  report: Awaited<ReturnType<typeof runRealProjectAudit>>["report"],
+  outPath: string,
+  mdPath: string,
+  coverageOutDir: string,
+  outputs: Record<"trustedJson" | "rawJson", string>
+): void {
+  console.log(`Audit status: ${report.status}`);
+  console.log(`Audit JSON: ${outPath}`);
+  console.log(`Audit markdown: ${mdPath}`);
+  console.log(`Trusted coverage JSON: ${outputs.trustedJson}`);
+  console.log(`Raw coverage JSON: ${outputs.rawJson}`);
+  console.log(`Coverage reports dir: ${coverageOutDir}`);
+  console.log(`Project: ${report.project || "-"} · dataVersion: ${report.dataVersion}`);
+  console.log(
+    `Inputs: baselineFeatures=${report.inputs.counts.baselineFeatures} consideredFeatures=${report.inputs.counts.consideredFeatures} requirements=${report.inputs.counts.requirements} cases=${report.inputs.counts.cases} legacyExecutedCases=${report.inputs.counts.legacyExecutedCases}`
+  );
+  if (report.baselineComparison !== null) {
+    console.log(
+      `Baseline: ${report.baselineComparison.matchesAll ? "all metrics match" : `${report.baselineComparison.differences.length} difference(s)`}${report.baselineComparison.differences.length > 0 ? ` (${report.baselineComparison.differences.map((item) => `${item.key}:${item.baseline}->${item.actual}`).join(", ")})` : ""}`
+    );
+  } else {
+    console.log("Baseline: not provided");
+  }
+  for (const [label, stats] of [
+    ["Trusted stats", report.trustedStats],
+    ["Raw stats", report.rawStats]
+  ] as const) {
+    const metricText = stats.metrics
+      .map((metric) => `${metric.key}=${metric.value}% (${metric.numerator}/${metric.denominator})`)
+      .join(" ");
+    console.log(
+      `${label}: ${metricText} · conclusion=${stats.conclusion.label}(${stats.conclusion.status}) · mappings total=${stats.mappingSummary.total} confirmed=${stats.mappingSummary.confirmed} pending=${stats.mappingSummary.pending} · legacy trusted=${stats.executionDataSummary.legacyTrustedCases}/${stats.executionDataSummary.legacyCases}`
+    );
+  }
+  if (report.legacyReport !== null) {
+    console.log(
+      `Legacy tester-bak report: covered=${report.legacyReport.summary.covered ?? "n/a"} ambiguous=${report.legacyReport.summary.ambiguous ?? "n/a"} (raw covered=${report.legacyReport.comparison.newRawCovered} ambiguous=${report.legacyReport.comparison.newRawAmbiguous})`
+    );
+  }
+  console.log(
+    `Acceptance: ${report.acceptance.passed ? "passed" : `FAILED (${report.acceptance.failures.join("; ")})`}`
+  );
+  for (const warning of report.acceptance.warnings) console.log(`Warning: ${warning}`);
+}
+
+function parseListValues(values: string[] | undefined): string[] {
+  return (values ?? [])
+    .flatMap((item) => item.split(","))
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
+function parseEnumList<T extends string>(
+  values: string[] | undefined,
+  name: string,
+  allowed: readonly T[]
+): T[] {
+  const result: T[] = [];
+  for (const item of parseListValues(values)) {
+    if (!(allowed as readonly string[]).includes(item)) {
+      throw new Error(`--${name} must be one of ${allowed.join(", ")} (got "${item}")`);
+    }
+    const value = item as T;
+    if (!result.includes(value)) result.push(value);
+  }
+  return result;
+}
+
+async function sampleMappingsCommand(args: string[]): Promise<void> {
+  const parsed = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      "feature-map": { type: "string" },
+      requirements: { type: "string" },
+      cases: { type: "string", multiple: true },
+      "alias-config": { type: "string" },
+      "semantic-suggestions": { type: "string" },
+      "semantic-threshold": { type: "string" },
+      policy: { type: "string" },
+      mappings: { type: "string" },
+      executions: { type: "string", multiple: true },
+      "runs-dir": { type: "string" },
+      "allow-text-similarity": { type: "string" },
+      "text-similarity-threshold": { type: "string" },
+      "allow-step-assertion": { type: "string" },
+      "step-assertion-threshold": { type: "string" },
+      "allow-legacy-executions": { type: "string" },
+      "execution-strategy": { type: "string" },
+      "pass-strategy": { type: "string" },
+      "execution-denominator": { type: "string" },
+      "pass-denominator": { type: "string" },
+      exclude: { type: "string", multiple: true },
+      "include-noise": { type: "boolean" },
+      "covered-threshold": { type: "string" },
+      "mapped-threshold": { type: "string" },
+      "ambiguous-threshold": { type: "string" },
+      "requirement-threshold": { type: "string" },
+      project: { type: "string" },
+      env: { type: "string" },
+      size: { type: "string" },
+      seed: { type: "string" },
+      "relation-type": { type: "string", multiple: true },
+      "mapping-type": { type: "string", multiple: true },
+      category: { type: "string", multiple: true },
+      "confidence-bucket": { type: "string", multiple: true },
+      "min-confidence": { type: "string" },
+      "max-confidence": { type: "string" },
+      "no-stratify": { type: "boolean" },
+      "sample-out": { type: "string" },
+      "checklist-md": { type: "string" },
+      annotations: { type: "string" },
+      annotate: { type: "string", multiple: true },
+      note: { type: "string" },
+      annotator: { type: "string" },
+      "report-out": { type: "string" },
+      "report-md": { type: "string" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" }
+    }
+  });
+  if (parsed.values.help) {
+    console.log(USAGE);
+    return;
+  }
+  const inputs = resolveCoverageInputs(parsed.values as CoverageCliValues);
+  if (
+    inputs.featureMapPath === undefined &&
+    inputs.requirementsPath === undefined &&
+    inputs.casePaths.length === 0
+  ) {
+    throw new Error("sample-mappings requires --feature-map, --requirements, or --cases");
+  }
+  const context = await loadCoverageContext(inputs);
+  for (const warning of context.warnings) console.error(`warn: ${warning}`);
+  const samplingOptions: MappingSamplingOptions = {
+    sampleSize:
+      parsed.values.size !== undefined
+        ? parseInteger(parsed.values.size, "size", 0)
+        : 50,
+    seed: parsed.values.seed ?? "20261223",
+    stratify: parsed.values["no-stratify"] !== true
+  };
+  const relationTypes = parseEnumList(
+    parsed.values["relation-type"],
+    "relation-type",
+    MAPPING_RELATION_TYPES
+  );
+  if (relationTypes.length > 0) samplingOptions.relationTypes = relationTypes;
+  const mappingTypes = parseListValues(parsed.values["mapping-type"]);
+  if (mappingTypes.length > 0) samplingOptions.mappingTypes = mappingTypes;
+  const categories = parseEnumList(
+    parsed.values.category,
+    "category",
+    MAPPING_SAMPLE_CATEGORIES
+  );
+  if (categories.length > 0) samplingOptions.categories = categories;
+  const buckets = parseEnumList(
+    parsed.values["confidence-bucket"],
+    "confidence-bucket",
+    MAPPING_CONFIDENCE_BUCKETS
+  );
+  if (buckets.length > 0) samplingOptions.confidenceBuckets = buckets;
+  if (parsed.values["min-confidence"] !== undefined) {
+    samplingOptions.minConfidence = parseThreshold(
+      parsed.values["min-confidence"],
+      "min-confidence"
+    );
+  }
+  if (parsed.values["max-confidence"] !== undefined) {
+    samplingOptions.maxConfidence = parseThreshold(
+      parsed.values["max-confidence"],
+      "max-confidence"
+    );
+  }
+  const sampleFile = generateMappingSampleFile(
+    { report: context.report, featureMap: context.featureMap },
+    samplingOptions
+  );
+  const sampleOut =
+    parsed.values["sample-out"] !== undefined
+      ? path.resolve(process.cwd(), parsed.values["sample-out"])
+      : path.resolve(process.cwd(), "artifacts", "p532-sampling", "mapping-samples.json");
+  const checklistMd =
+    parsed.values["checklist-md"] !== undefined
+      ? path.resolve(process.cwd(), parsed.values["checklist-md"])
+      : /\.json$/i.test(sampleOut)
+        ? sampleOut.replace(/\.json$/i, ".md")
+        : `${sampleOut}.md`;
+  await mkdir(path.dirname(sampleOut), { recursive: true });
+  await mkdir(path.dirname(checklistMd), { recursive: true });
+  await writeFile(sampleOut, `${JSON.stringify(sampleFile, null, 2)}\n`, "utf8");
+  await writeFile(checklistMd, renderMappingSampleChecklistMarkdown(sampleFile), "utf8");
+
+  const annotationsPath =
+    parsed.values.annotations !== undefined
+      ? path.resolve(process.cwd(), parsed.values.annotations)
+      : path.resolve(process.cwd(), "artifacts", "p532-sampling", "annotations.json");
+  await mkdir(path.dirname(annotationsPath), { recursive: true });
+  let annotations = await loadMappingAnnotationsFile(annotationsPath);
+  if (!existsSync(annotationsPath)) {
+    annotations = { schemaVersion: 1, updatedAt: "", annotations: {} };
+    await saveMappingAnnotationsFile(annotationsPath, annotations);
+  }
+  const annotateItems = parsed.values.annotate ?? [];
+  for (const item of annotateItems) {
+    const separator = item.indexOf("=");
+    if (separator <= 0 || separator === item.length - 1) {
+      throw new Error(
+        `--annotate must be "<sampleId>=<correct|incorrect|unsure>" (got "${item}")`
+      );
+    }
+    const sampleId = item.slice(0, separator).trim();
+    const label = item.slice(separator + 1).trim();
+    const annotationInput: Parameters<typeof recordSampleAnnotation>[0] = {
+      sampleFile,
+      annotationsPath,
+      sampleId,
+      label
+    };
+    if (parsed.values.note !== undefined) annotationInput.note = parsed.values.note;
+    if (parsed.values.annotator !== undefined) {
+      annotationInput.annotator = parsed.values.annotator;
+    }
+    const recorded = await recordSampleAnnotation(annotationInput);
+    annotations = recorded.annotations;
+  }
+  const accuracyReport = buildMappingAccuracyReport(sampleFile, annotations, {
+    warnings: context.warnings
+  });
+  const { outPath: reportOut, mdPath: reportMd } = resolveOutputPair(
+    { out: parsed.values["report-out"], md: parsed.values["report-md"] },
+    path.join("artifacts", "p532-sampling", "mapping-accuracy.json")
+  );
+  await mkdir(path.dirname(reportOut), { recursive: true });
+  await mkdir(path.dirname(reportMd), { recursive: true });
+  await writeFile(reportOut, `${JSON.stringify(accuracyReport, null, 2)}\n`, "utf8");
+  await writeFile(reportMd, renderMappingAccuracyMarkdown(accuracyReport), "utf8");
+  if (parsed.values.json) {
+    console.log(JSON.stringify(accuracyReport, null, 2));
+    return;
+  }
+  console.log(`Mapping samples: ${sampleFile.samples.length} / population ${sampleFile.totalPopulation} (seed=${sampleFile.seed})`);
+  console.log(`Sample checklist JSON: ${sampleOut}`);
+  console.log(`Sample checklist markdown: ${checklistMd}`);
+  console.log(`Annotations file: ${annotationsPath}`);
+  console.log(`Accuracy report JSON: ${reportOut}`);
+  console.log(`Accuracy report markdown: ${reportMd}`);
+  console.log(
+    `Annotated: ${accuracyReport.annotatedCount}/${accuracyReport.sampleCount} (correct=${accuracyReport.correctCount}, incorrect=${accuracyReport.incorrectCount}, unsure=${accuracyReport.unsureCount}, unannotated=${accuracyReport.unannotatedCount})`
+  );
+  console.log(
+    `Mapping accuracy: ${accuracyReport.accuracy === null ? "n/a" : `${accuracyReport.accuracy}%`} (correct/(correct+incorrect)) · strict=${accuracyReport.strictAccuracy === null ? "n/a" : `${accuracyReport.strictAccuracy}%`} · automatic=${accuracyReport.automatic.accuracy === null ? "n/a" : `${accuracyReport.automatic.accuracy}%`}`
+  );
+}
+
+async function mappingAccuracyCommand(args: string[]): Promise<void> {
+  const parsed = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      samples: { type: "string" },
+      annotations: { type: "string" },
+      out: { type: "string" },
+      md: { type: "string" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" }
+    }
+  });
+  if (parsed.values.help) {
+    console.log(USAGE);
+    return;
+  }
+  if (parsed.values.samples === undefined || parsed.values.annotations === undefined) {
+    throw new Error("mapping-accuracy requires --samples <file> and --annotations <file>");
+  }
+  const sampleFile = await loadMappingSampleFile(
+    path.resolve(process.cwd(), parsed.values.samples)
+  );
+  const annotations = await loadMappingAnnotationsFile(
+    path.resolve(process.cwd(), parsed.values.annotations)
+  );
+  const accuracyReport = buildMappingAccuracyReport(sampleFile, annotations);
+  const { outPath, mdPath } = resolveOutputPair(
+    parsed.values,
+    path.join("artifacts", "p532-sampling", "mapping-accuracy.json")
+  );
+  await mkdir(path.dirname(outPath), { recursive: true });
+  await mkdir(path.dirname(mdPath), { recursive: true });
+  await writeFile(outPath, `${JSON.stringify(accuracyReport, null, 2)}\n`, "utf8");
+  await writeFile(mdPath, renderMappingAccuracyMarkdown(accuracyReport), "utf8");
+  if (parsed.values.json) {
+    console.log(JSON.stringify(accuracyReport, null, 2));
+    return;
+  }
+  console.log(`Accuracy report JSON: ${outPath}`);
+  console.log(`Accuracy report markdown: ${mdPath}`);
+  console.log(
+    `Annotated: ${accuracyReport.annotatedCount}/${accuracyReport.sampleCount} (correct=${accuracyReport.correctCount}, incorrect=${accuracyReport.incorrectCount}, unsure=${accuracyReport.unsureCount})`
+  );
+  console.log(
+    `Mapping accuracy: ${accuracyReport.accuracy === null ? "n/a" : `${accuracyReport.accuracy}%`} · strict=${accuracyReport.strictAccuracy === null ? "n/a" : `${accuracyReport.strictAccuracy}%`} · automatic=${accuracyReport.automatic.accuracy === null ? "n/a" : `${accuracyReport.automatic.accuracy}%`}`
+  );
+}
+
+async function integrityCommand(args: string[]): Promise<void> {
+  const parsed = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      "store-dir": { type: "string" },
+      "runs-dir": { type: "string" },
+      matrix: { type: "string" },
+      project: { type: "string" },
+      out: { type: "string" },
+      md: { type: "string" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" }
+    }
+  });
+  if (parsed.values.help) {
+    console.log(USAGE);
+    return;
+  }
+  const resolvePath = (value: string): string => path.resolve(process.cwd(), value);
+  const options: ExecutionIntegrityOptions = {};
+  if (parsed.values["store-dir"] !== undefined) {
+    options.storeDir = resolvePath(parsed.values["store-dir"]);
+  }
+  if (parsed.values["runs-dir"] !== undefined) {
+    options.runsDir = resolvePath(parsed.values["runs-dir"]);
+  }
+  if (parsed.values.matrix !== undefined) {
+    options.matrixPath = resolvePath(parsed.values.matrix);
+  }
+  if (parsed.values.project !== undefined) options.project = parsed.values.project;
+  if (
+    options.storeDir === undefined &&
+    options.runsDir === undefined &&
+    options.matrixPath === undefined
+  ) {
+    throw new Error("integrity requires at least one of --store-dir, --runs-dir, --matrix");
+  }
+  const report = await auditExecutionHistory(options);
+  const { outPath, mdPath } = resolveOutputPair(
+    parsed.values,
+    path.join("artifacts", "p532-integrity", "history-integrity.json")
+  );
+  await mkdir(path.dirname(outPath), { recursive: true });
+  await mkdir(path.dirname(mdPath), { recursive: true });
+  await writeFile(outPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  await writeFile(mdPath, `${renderExecutionIntegrityMarkdown(report)}\n`, "utf8");
+  if (parsed.values.json) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    printIntegritySummary(report, outPath, mdPath);
+  }
+  if (!report.summary.valid) process.exitCode = 1;
+}
+
+function printIntegritySummary(
+  report: ExecutionIntegrityReport,
+  outPath: string,
+  mdPath: string
+): void {
+  console.log(`Integrity report JSON: ${outPath}`);
+  console.log(`Integrity report markdown: ${mdPath}`);
+  console.log(`Project: ${report.project || "-"} · valid=${report.summary.valid}`);
+  console.log(
+    `Records: total=${report.summary.totalRecords} uniqueRunIds=${report.summary.uniqueRunIds} duplicateRunIds=${report.summary.duplicateRunIds.length} cases=${report.summary.totalCases} legacyCases=${report.summary.legacyCases} invalidLegacyResults=${report.summary.invalidLegacyResults}`
+  );
+  console.log(
+    `Issues: errors=${report.summary.errorCount} warnings=${report.summary.warningCount} info=${report.summary.infoCount} quarantined=${report.quarantined.length}`
+  );
+  for (const issue of report.issues.slice(0, 20)) {
+    console.log(`  - [${issue.severity}] ${issue.code}: ${issue.message}`);
+  }
+}
+
+async function migrateExecutionsCommand(args: string[]): Promise<void> {
+  const parsed = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      "store-dir": { type: "string" },
+      "runs-dir": { type: "string" },
+      matrix: { type: "string" },
+      "out-dir": { type: "string" },
+      "dry-run": { type: "boolean" },
+      "backup-dir": { type: "string" },
+      "quarantine-dir": { type: "string" },
+      project: { type: "string" },
+      "report-out": { type: "string" },
+      "report-md": { type: "string" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" }
+    }
+  });
+  if (parsed.values.help) {
+    console.log(USAGE);
+    return;
+  }
+  const resolvePath = (value: string): string => path.resolve(process.cwd(), value);
+  if (
+    parsed.values["store-dir"] === undefined &&
+    parsed.values["runs-dir"] === undefined &&
+    parsed.values.matrix === undefined
+  ) {
+    throw new Error(
+      "migrate-executions requires at least one of --store-dir, --runs-dir, --matrix"
+    );
+  }
+  const options: ExecutionMigrationOptions = {
+    outDir: resolvePath(
+      parsed.values["out-dir"] ?? path.join("artifacts", "p532-integrity", "migrated")
+    )
+  };
+  if (parsed.values["store-dir"] !== undefined) {
+    options.sourceStoreDir = resolvePath(parsed.values["store-dir"]);
+  }
+  if (parsed.values["runs-dir"] !== undefined) {
+    options.sourceRunsDir = resolvePath(parsed.values["runs-dir"]);
+  }
+  if (parsed.values.matrix !== undefined) {
+    options.matrixPath = resolvePath(parsed.values.matrix);
+  }
+  if (parsed.values["dry-run"]) options.dryRun = true;
+  if (parsed.values["backup-dir"] !== undefined) {
+    options.backupDir = resolvePath(parsed.values["backup-dir"]);
+  }
+  if (parsed.values["quarantine-dir"] !== undefined) {
+    options.quarantineDir = resolvePath(parsed.values["quarantine-dir"]);
+  }
+  if (parsed.values.project !== undefined) options.project = parsed.values.project;
+  const report = await migrateExecutionHistory(options);
+  const { outPath, mdPath } = resolveOutputPair(
+    {
+      out: parsed.values["report-out"],
+      md: parsed.values["report-md"]
+    },
+    path.join("artifacts", "p532-integrity", "migration.json")
+  );
+  await mkdir(path.dirname(outPath), { recursive: true });
+  await mkdir(path.dirname(mdPath), { recursive: true });
+  await writeFile(outPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  await writeFile(mdPath, `${renderExecutionMigrationMarkdown(report)}\n`, "utf8");
+  if (parsed.values.json) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    printMigrationSummary(report, outPath, mdPath);
+  }
+  if (!report.acceptance.passed) process.exitCode = 1;
+}
+
+function printMigrationSummary(
+  report: ExecutionMigrationReport,
+  outPath: string,
+  mdPath: string
+): void {
+  console.log(`Migration report JSON: ${outPath}`);
+  console.log(`Migration report markdown: ${mdPath}`);
+  console.log(`Mode: ${report.dryRun ? "dry-run (no files written)" : "applied"}`);
+  console.log(`Out dir: ${report.outDir}`);
+  console.log(
+    `Stats: candidates=${report.stats.candidates} plannedCreated=${report.stats.plannedCreated} created=${report.stats.created} unchanged=${report.stats.unchanged} conflicts=${report.stats.conflicts} failed=${report.stats.failed} skippedInvalid=${report.stats.skippedInvalid} skippedUnexecuted=${report.stats.skippedUnexecuted}`
+  );
+  if (report.backup.performed) {
+    console.log(`Backup: ${report.backup.dir} (${report.backup.fileCount} file(s))`);
+  }
+  if (report.quarantine.items.length > 0) {
+    console.log(
+      `Quarantine: ${report.quarantine.dir ?? "-"} (${report.quarantine.items.length} item(s))`
+    );
+  }
+  if (report.postIntegrity !== null) {
+    console.log(
+      `Post-migration integrity: valid=${report.postIntegrity.summary.valid} errors=${report.postIntegrity.summary.errorCount} warnings=${report.postIntegrity.summary.warningCount}`
+    );
+  }
+  console.log(
+    `Acceptance: ${report.acceptance.passed ? "passed" : `FAILED (${report.acceptance.reasons.join("; ")})`}`
+  );
+}
+
 async function loadCoverageContext(
   inputs: CoverageInputs
-): Promise<{ report: CoverageReport; warnings: string[] }> {
+): Promise<{
+  report: CoverageReport;
+  warnings: string[];
+  featureMap: FeatureMapInput;
+}> {
   const warnings: string[] = [];
   let featureMap: FeatureMapInput = { features: [] };
   if (inputs.featureMapPath !== undefined) {
@@ -838,7 +1528,7 @@ async function loadCoverageContext(
     cases: Array.from(caseById.values()),
     options
   });
-  return { report, warnings };
+  return { report, warnings, featureMap };
 }
 
 function resolveCoverageInputs(values: CoverageCliValues): CoverageInputs {
