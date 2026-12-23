@@ -66,6 +66,12 @@ function baseEnv(): NodeJS.ProcessEnv {
   };
 }
 
+const LEGACY_TRUST_POLICY = {
+  allowTextSimilarity: true,
+  stepAssertionThreshold: 0.55,
+  allowLegacyExecutions: true
+};
+
 function makeResult(overrides: Partial<TestResult> = {}): TestResult {
   const startedAt = "2026-12-02T10:00:00.000Z";
   return {
@@ -161,7 +167,7 @@ test("trusted mappings classify confirmed, pending and rejected evidence by rule
       { id: "TC-003", title: "查看用户列表" },
       { id: "TC-004", title: "系统设置页面保存" }
     ],
-    options: { mappings }
+    options: { mappings, trustPolicy: LEGACY_TRUST_POLICY }
   });
   const byId = new Map(report.features.map((feature) => [feature.id, feature]));
 
@@ -518,7 +524,10 @@ test("execution records override legacy results and honor allowLegacyExecutions"
   const withLegacy = analyzeCoverageGap({
     featureMap,
     cases,
-    options: { executionRecords: records }
+    options: {
+      executionRecords: records,
+      trustPolicy: { allowLegacyExecutions: true, allowTextSimilarity: true }
+    }
   });
   assert.equal(withLegacy.features[0]?.executionStatus, "failed");
   assert.equal(withLegacy.features[0]?.executionResult, "failed");
@@ -551,7 +560,7 @@ test("execution records override legacy results and honor allowLegacyExecutions"
     cases,
     options: {
       executionRecords: records,
-      trustPolicy: { allowLegacyExecutions: false }
+      trustPolicy: { allowLegacyExecutions: false, allowTextSimilarity: true }
     }
   });
   assert.equal(withoutLegacy.features[0]?.executionStatus, "passed");
@@ -740,7 +749,7 @@ test("trust policy gates pending mappings and metrics; record run store queries"
       ],
       caseTitles: new Map([["TC-X", { title: "流程", req: null }]]),
       requirements: [],
-      trustPolicy: resolveTrustPolicy({ textSimilarityThreshold: 0.8 }),
+      trustPolicy: resolveTrustPolicy({ allowTextSimilarity: true, textSimilarityThreshold: 0.8 }),
       thresholds: { covered: 0.72, mapped: 0.55, ambiguous: 0.45, requirement: 0.6 }
     })[0]?.reviewStatus,
     "pending"
@@ -803,6 +812,21 @@ test("trust policy gates pending mappings and metrics; record run store queries"
     );
     const store = new ExecutionRecordStore(storeDir);
     await assert.rejects(() => store.save({ ...r1, runId: "", startedAt: "" }), /Invalid execution record/);
+    const firstRecordPath = saved.saved[0]!.recordPath;
+    const originalRecordText = await readFile(firstRecordPath, "utf8");
+    const idempotent = await store.save({ ...r1 });
+    assert.equal(idempotent.recordPath, firstRecordPath);
+    assert.equal(await readFile(firstRecordPath, "utf8"), originalRecordText);
+    await assert.rejects(
+      () => store.save({ ...r1, status: "failed" }),
+      /Duplicate execution runId "20261202-TC-001-aaa"/
+    );
+    await assert.rejects(
+      () => store.save({ ...r1, caseId: "TC-999" }),
+      /Duplicate execution runId/
+    );
+    assert.equal(await readFile(firstRecordPath, "utf8"), originalRecordText);
+    assert.equal((await listExecutionRecords(storeDir)).length, 2);
 
     const runsDir = path.join(workDir, "runs");
     const runDir = path.join(runsDir, "proj", "20261202-TC-001-persist");
@@ -1100,6 +1124,8 @@ test("CLI loads mappings, executions and runs-dir, writes HTML and prints truste
         runsDir,
         "--allow-legacy-executions",
         "false",
+        "--allow-text-similarity",
+        "true",
         "--out",
         outPath,
         "--md",
@@ -1216,6 +1242,260 @@ test("CLI loads mappings, executions and runs-dir, writes HTML and prints truste
     );
     assert.equal(badThreshold.code, 1);
     assert.match(badThreshold.stderr, /--text-similarity-threshold must be a number between 0 and 1/);
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
+  }
+});
+
+test("P5.3.1 conservative defaults keep text similarity and legacy execution untrusted", () => {
+  assert.deepEqual(DEFAULT_TRUST_POLICY, {
+    allowTextSimilarity: false,
+    textSimilarityThreshold: 0.72,
+    allowStepAssertion: true,
+    stepAssertionThreshold: 0.65,
+    allowLegacyExecutions: false
+  });
+
+  const featureMap: FeatureMapInput = {
+    features: [{ id: "PF-001", label: "用户管理", type: "menu", route: "/users" }]
+  };
+  const cases = [
+    { id: "TC-001", title: "用户管理列表查询", lastResult: "PASS", lastExecuted: "2026-12-01" }
+  ];
+  const conservative = analyzeCoverageGap({ featureMap, cases });
+  assert.equal(conservative.summary.covered, 1, "deterministic status remains compatible");
+  assert.equal(conservative.summary.mappingCoverage, 0);
+  assert.equal(conservative.summary.executionCoverage, 0);
+  assert.equal(conservative.summary.featurePassCoverage, 0);
+  assert.equal(conservative.summary.caseExecutionCoverage, 0);
+  assert.equal(conservative.summary.executedCasePassRate, 0);
+  assert.equal(conservative.summary.pendingMappingCount, 1);
+  assert.equal(conservative.mappingSummary.confirmed, 0);
+  assert.equal(conservative.mappingSummary.pending, 1);
+  const conservativeFeature = conservative.features[0];
+  assert.equal(conservativeFeature?.trust.mapped, false);
+  assert.equal(conservativeFeature?.trust.executed, false);
+  assert.equal(conservativeFeature?.trust.pendingReview, true);
+  assert.deepEqual(conservativeFeature?.trust.pendingCaseIds, ["TC-001"]);
+  assert.equal(conservativeFeature?.executionStatus, "not-executed");
+  assert.equal(conservative.executionDataSummary.legacyCases, 1);
+  assert.equal(conservative.executionDataSummary.legacyTrustedCases, 0);
+  assert.equal(conservative.formalStats.eligible, true);
+  assert.ok(conservative.recommendations.some((item) => item.includes("映射待人工确认")));
+
+  const compat = analyzeCoverageGap({
+    featureMap,
+    cases,
+    options: { trustPolicy: LEGACY_TRUST_POLICY }
+  });
+  assert.equal(compat.summary.mappingCoverage, 100);
+  assert.equal(compat.summary.executionCoverage, 100);
+  assert.equal(compat.summary.featurePassCoverage, 100);
+  assert.equal(compat.summary.caseExecutionCoverage, 100);
+  assert.equal(compat.summary.executedCasePassRate, 100);
+  assert.equal(compat.summary.pendingMappingCount, 0);
+  assert.equal(compat.features[0]?.trust.mapped, true);
+  assert.equal(compat.features[0]?.trust.executed, true);
+  assert.equal(compat.features[0]?.trust.passed, true);
+  assert.equal(compat.executionDataSummary.legacyTrustedCases, 1);
+
+  const buildMapping = (
+    matchSource: "case" | "steps",
+    score: number,
+    trustPolicy: ReturnType<typeof resolveTrustPolicy>
+  ) =>
+    buildDeterministicMappings({
+      feature: {
+        id: "PF-X",
+        label: "批量审批",
+        type: "button",
+        route: "/x",
+        selector: "",
+        href: "",
+        method: null,
+        source: "page-baseline",
+        featureKey: "x",
+        requirementIds: []
+      },
+      caseMatches: [
+        {
+          id: "TC-X",
+          title: "批量审批流程",
+          score,
+          lastResult: null,
+          req: null,
+          matchSource,
+          executed: false,
+          outcome: null,
+          executedAt: null,
+          runId: null
+        }
+      ],
+      caseTitles: new Map([["TC-X", { title: "批量审批流程", req: null }]]),
+      requirements: [],
+      trustPolicy,
+      thresholds: { covered: 0.72, mapped: 0.55, ambiguous: 0.45, requirement: 0.6 }
+    })[0];
+
+  const textDefault = buildMapping("case", 0.9, resolveTrustPolicy());
+  assert.equal(textDefault?.reviewStatus, "pending");
+  const textEnabled = buildMapping("case", 0.9, resolveTrustPolicy({ allowTextSimilarity: true }));
+  assert.equal(textEnabled?.reviewStatus, "confirmed");
+  const stepBelowDefault = buildMapping("steps", 0.6, resolveTrustPolicy());
+  assert.equal(stepBelowDefault?.reviewStatus, "pending");
+  assert.match(stepBelowDefault?.mappingEvidence[0]?.description ?? "", /低于可信阈值/);
+  const stepAboveDefault = buildMapping("steps", 0.66, resolveTrustPolicy());
+  assert.equal(stepAboveDefault?.reviewStatus, "confirmed");
+  const stepLegacyThreshold = buildMapping(
+    "steps",
+    0.6,
+    resolveTrustPolicy({ stepAssertionThreshold: 0.55 })
+  );
+  assert.equal(stepLegacyThreshold?.reviewStatus, "confirmed");
+});
+
+test("P5.3.1 run store refuses to overwrite execution history with a duplicate runId", async () => {
+  const workDir = await mkdtemp(path.join(os.tmpdir(), "autoqa-p531-store-"));
+  try {
+    const storeDir = path.join(workDir, "records");
+    const store = new ExecutionRecordStore(storeDir, () => new Date("2026-12-10T00:00:00.000Z"));
+    const record: TestExecutionRecord = {
+      runId: "run-history-1",
+      caseId: "TC-001",
+      featureIds: ["PF-001"],
+      status: "passed",
+      startedAt: "2026-12-10T10:00:00Z",
+      finishedAt: "2026-12-10T10:00:05Z",
+      durationMs: 5000,
+      engine: "ego",
+      source: "autoqa",
+      evidence: [{ type: "screenshot", uri: "s.png" }],
+      project: "proj"
+    };
+    const saved = await store.save(record);
+    const originalText = await readFile(saved.recordPath, "utf8");
+    const persisted = JSON.parse(originalText) as { savedAt: string; record: TestExecutionRecord };
+    assert.equal(persisted.savedAt, "2026-12-10T00:00:00.000Z");
+
+    const identical = await store.save({ ...record });
+    assert.equal(identical.recordPath, saved.recordPath);
+    assert.equal(await readFile(saved.recordPath, "utf8"), originalText, "idempotent save must not rewrite history");
+
+    await assert.rejects(
+      () => store.save({ ...record, status: "failed", failureReason: "overwrite attempt" }),
+      /Duplicate execution runId "run-history-1": refusing to overwrite/
+    );
+    assert.equal(await readFile(saved.recordPath, "utf8"), originalText);
+    const listed = await listExecutionRecords(storeDir);
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0]?.status, "passed");
+
+    const sameRunOtherProject = await store.save({ ...record, project: "other" });
+    assert.notEqual(sameRunOtherProject.recordPath, saved.recordPath);
+    const allProjects = await listExecutionRecords(storeDir);
+    assert.equal(allProjects.length, 2, "duplicate runIds across projects stay visible for integrity checks");
+    assert.ok(allProjects.every((item) => item.runId === "run-history-1"));
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
+  }
+});
+
+test("P5.3.1 CLI defaults to conservative trust policy and exposes opt-in flags", async () => {
+  const workDir = await mkdtemp(path.join(os.tmpdir(), "autoqa-p531-cli-"));
+  try {
+    const featureMapPath = path.join(workDir, "feature-map.json");
+    const matrixPath = path.join(workDir, "matrix.json");
+    await writeFile(
+      featureMapPath,
+      JSON.stringify({
+        project: "p531-demo",
+        features: [{ id: "PF-001", label: "用户管理", type: "menu", route: "/users" }]
+      }),
+      "utf8"
+    );
+    await writeFile(
+      matrixPath,
+      JSON.stringify({
+        project: "p531-demo",
+        requirements: [{ id: "R1", title: "用户管理", cases: ["TC-001"] }],
+        cases: [
+          {
+            id: "TC-001",
+            title: "用户管理列表查询",
+            req: "R1",
+            lastResult: "PASS",
+            lastExecuted: "2026-12-01"
+          }
+        ]
+      }),
+      "utf8"
+    );
+    const defaultRun = await runCli(
+      [
+        "coverage",
+        "--feature-map",
+        featureMapPath,
+        "--requirements",
+        matrixPath,
+        "--out",
+        path.join(workDir, "default.json"),
+        "--json"
+      ],
+      baseEnv()
+    );
+    assert.equal(defaultRun.code, 0, defaultRun.stderr);
+    const defaultReport = JSON.parse(defaultRun.stdout) as {
+      trustPolicy: {
+        allowTextSimilarity: boolean;
+        textSimilarityThreshold: number;
+        allowStepAssertion: boolean;
+        stepAssertionThreshold: number;
+        allowLegacyExecutions: boolean;
+      };
+      summary: { mappingCoverage: number; pendingMappingCount: number };
+      executionDataSummary: { legacyTrustedCases: number };
+    };
+    assert.deepEqual(defaultReport.trustPolicy, {
+      allowTextSimilarity: false,
+      textSimilarityThreshold: 0.72,
+      allowStepAssertion: true,
+      stepAssertionThreshold: 0.65,
+      allowLegacyExecutions: false
+    });
+    assert.equal(defaultReport.summary.mappingCoverage, 0);
+    assert.equal(defaultReport.summary.pendingMappingCount, 1);
+    assert.equal(defaultReport.executionDataSummary.legacyTrustedCases, 0);
+
+    const optInRun = await runCli(
+      [
+        "coverage",
+        "--feature-map",
+        featureMapPath,
+        "--requirements",
+        matrixPath,
+        "--allow-text-similarity",
+        "true",
+        "--allow-legacy-executions",
+        "true",
+        "--out",
+        path.join(workDir, "opt-in.json"),
+        "--json"
+      ],
+      baseEnv()
+    );
+    assert.equal(optInRun.code, 0, optInRun.stderr);
+    const optInReport = JSON.parse(optInRun.stdout) as {
+      summary: {
+        mappingCoverage: number;
+        executionCoverage: number;
+        pendingMappingCount: number;
+      };
+      executionDataSummary: { legacyTrustedCases: number };
+    };
+    assert.equal(optInReport.summary.mappingCoverage, 100);
+    assert.equal(optInReport.summary.executionCoverage, 100);
+    assert.equal(optInReport.summary.pendingMappingCount, 0);
+    assert.equal(optInReport.executionDataSummary.legacyTrustedCases, 1);
   } finally {
     await rm(workDir, { recursive: true, force: true });
   }

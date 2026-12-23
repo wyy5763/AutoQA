@@ -19,7 +19,8 @@
     "smoke:p3": "npm run build && node dist/examples/p3-smoke.js",
     "smoke:p4": "npm run build && node dist/examples/p4-smoke.js",
     "smoke:p5": "npm run build && node dist/examples/p5-smoke.js",
-    "smoke:p53": "npm run build && node dist/examples/p53-smoke.js"
+    "smoke:p53": "npm run build && node dist/examples/p53-smoke.js",
+    "audit:p531": "npm run build && node dist/examples/p531-real-audit.js"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

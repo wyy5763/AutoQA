@@ -62,6 +62,18 @@ function baseEnv(): NodeJS.ProcessEnv {
   };
 }
 
+/**
+ * P5.3.1 defaults are conservative (text similarity and legacy execution
+ * fields are untrusted). Tests covering the historical P5/P5.2 behavior opt in
+ * explicitly; tests for the conservative defaults live in coverage-p53.test.ts.
+ */
+const LEGACY_TRUST_POLICY = {
+  allowTextSimilarity: true,
+  allowStepAssertion: true,
+  stepAssertionThreshold: 0.55,
+  allowLegacyExecutions: true
+};
+
 function selftestFixture(): {
   requirements: Array<{ id: string; title: string; source: string; cases: string[] }>;
   cases: CoverageCase[];
@@ -582,7 +594,8 @@ test("coverage reports mapping, execution and pass dimensions separately", () =>
       { id: "TC-001", title: "用户管理列表查询", req: "R1", lastResult: "PASS" },
       { id: "TC-002", title: "订单查询筛选", req: "R2", lastResult: "FAIL" },
       { id: "TC-003", title: "新增订单表单", req: "R3" }
-    ]
+    ],
+    options: { trustPolicy: LEGACY_TRUST_POLICY }
   });
   const byId = new Map(report.features.map((feature) => [feature.id, feature]));
   assert.equal(byId.get("PF-001")?.status, "COVERED");
@@ -639,7 +652,8 @@ test("coverage reports mapping, execution and pass dimensions separately", () =>
         title: "用户管理列表",
         executions: [{ round: "第1轮", date: "2026-12-02", note: "仅记录未标注结果" }]
       }
-    ]
+    ],
+    options: { trustPolicy: LEGACY_TRUST_POLICY }
   });
   assert.equal(unknownOutcome.features[0]?.executionStatus, "unknown");
   assert.equal(unknownOutcome.features[0]?.executed, true);
@@ -667,7 +681,8 @@ test("case steps and assertions participate in matching", () => {
         assertionTexts: ["text 导出完成提示 已显示"],
         lastResult: "FAIL"
       }
-    ]
+    ],
+    options: { trustPolicy: LEGACY_TRUST_POLICY }
   });
   const byId = new Map(report.features.map((feature) => [feature.id, feature]));
   const stepMatch = byId.get("PF-001");
@@ -811,6 +826,7 @@ test("semantic suggestions are advisory until human-confirmed", () => {
   const confirmed = analyzeCoverageGap({
     ...base,
     options: {
+      trustPolicy: { allowLegacyExecutions: true },
       semanticSuggestions: [
         {
           featureId: "PF-001",
@@ -1091,6 +1107,8 @@ test("CLI applies semantic suggestions only after explicit confirmation", async 
         matrixPath,
         "--semantic-suggestions",
         confirmedPath,
+        "--allow-legacy-executions",
+        "true",
         "--out",
         path.join(workDir, "confirmed-report.json"),
         "--json"
@@ -1135,7 +1153,11 @@ test("multi-case aggregation follows configurable execution and pass strategies"
     { id: "TC-003", title: "用户查询异常参数", lastResult: "PASS", lastExecuted: "2026-12-03" }
   ];
   const run = (policy: Partial<CoveragePolicy> = {}) =>
-    analyzeCoverageGap({ featureMap, cases, options: { policy } });
+    analyzeCoverageGap({
+      featureMap,
+      cases,
+      options: { policy, trustPolicy: LEGACY_TRUST_POLICY }
+    });
   const featureOf = (report: ReturnType<typeof analyzeCoverageGap>) =>
     report.features.find((item) => item.id === "PF-001");
 
@@ -1187,7 +1209,8 @@ test("multi-case aggregation follows configurable execution and pass strategies"
     featureMap,
     cases: cases.map((caseItem) =>
       caseItem.lastResult ? caseItem : { ...caseItem, lastResult: "PASS" }
-    )
+    ),
+    options: { trustPolicy: LEGACY_TRUST_POLICY }
   });
   assert.equal(featureOf(allExecuted)?.passed, true);
   assert.equal(featureOf(allExecuted)?.executionStatus, "passed");
@@ -1198,7 +1221,11 @@ test("multi-case aggregation follows configurable execution and pass strategies"
     { id: "TC-002", title: "用户查询条件筛选", lastResult: "FAIL" },
     { id: "TC-003", title: "用户查询异常参数" }
   ];
-  const mixedDefault = analyzeCoverageGap({ featureMap, cases: mixedCases });
+  const mixedDefault = analyzeCoverageGap({
+    featureMap,
+    cases: mixedCases,
+    options: { trustPolicy: LEGACY_TRUST_POLICY }
+  });
   assert.equal(mixedDefault.features[0]?.executed, true);
   assert.equal(mixedDefault.features[0]?.passed, false);
   assert.equal(mixedDefault.features[0]?.executionStatus, "failed");
@@ -1206,7 +1233,7 @@ test("multi-case aggregation follows configurable execution and pass strategies"
   const mixedAny = analyzeCoverageGap({
     featureMap,
     cases: mixedCases,
-    options: { policy: { passStrategy: "any" } }
+    options: { policy: { passStrategy: "any" }, trustPolicy: LEGACY_TRUST_POLICY }
   });
   assert.equal(mixedAny.features[0]?.passed, true);
   assert.equal(mixedAny.features[0]?.executionStatus, "passed");
@@ -1237,7 +1264,10 @@ test("coverage policy denominators control executionRate and passRate", () => {
     /passDenominator must be one of considered, mapped, executed/
   );
 
-  const base = analyzeCoverageGap(baseInput);
+  const base = analyzeCoverageGap({
+    ...baseInput,
+    options: { trustPolicy: LEGACY_TRUST_POLICY }
+  });
   assert.deepEqual(base.policy, DEFAULT_COVERAGE_POLICY);
   assert.equal(base.summary.consideredFeatures, 3);
   assert.equal(base.summary.covered, 2);
@@ -1249,14 +1279,20 @@ test("coverage policy denominators control executionRate and passRate", () => {
 
   const mappedDenominator = analyzeCoverageGap({
     ...baseInput,
-    options: { policy: { executionDenominator: "mapped", passDenominator: "mapped" } }
+    options: {
+      policy: { executionDenominator: "mapped", passDenominator: "mapped" },
+      trustPolicy: LEGACY_TRUST_POLICY
+    }
   });
   assert.equal(mappedDenominator.summary.executionRate, 50);
   assert.equal(mappedDenominator.summary.passRate, 50);
 
   const executedDenominator = analyzeCoverageGap({
     ...baseInput,
-    options: { policy: { passDenominator: "executed" } }
+    options: {
+      policy: { passDenominator: "executed" },
+      trustPolicy: LEGACY_TRUST_POLICY
+    }
   });
   assert.equal(executedDenominator.summary.passRate, 100);
   assert.equal(executedDenominator.summary.executionRate, 33.3);
@@ -1285,7 +1321,8 @@ test("latest execution record prefers explicit time and execution id over legacy
           }
         ]
       }
-    ]
+    ],
+    options: { trustPolicy: LEGACY_TRUST_POLICY }
   });
   assert.equal(timed.features[0]?.bestCase?.lastResult, "FAIL");
   assert.equal(timed.features[0]?.bestCase?.outcome, "failed");
@@ -1304,7 +1341,8 @@ test("latest execution record prefers explicit time and execution id over legacy
         lastResult: "PASS",
         executions: [{ executedAt: "2026-12-23T00:00:00Z", result: "FAIL" }]
       }
-    ]
+    ],
+    options: { trustPolicy: LEGACY_TRUST_POLICY }
   });
   assert.equal(legacyNewer.features[0]?.executionResult, "FAIL");
   assert.equal(legacyNewer.features[0]?.executionStatus, "failed");
@@ -1322,7 +1360,8 @@ test("latest execution record prefers explicit time and execution id over legacy
           { executedAt: "2026-12-03T10:00:00Z", result: "PASS", runId: "run-9" }
         ]
       }
-    ]
+    ],
+    options: { trustPolicy: LEGACY_TRUST_POLICY }
   });
   assert.equal(tie.features[0]?.bestCase?.runId, "run-10");
   assert.equal(tie.features[0]?.executionResult, "FAIL");
@@ -1339,7 +1378,8 @@ test("latest execution record prefers explicit time and execution id over legacy
           { result: "FAIL", runId: "run-10" }
         ]
       }
-    ]
+    ],
+    options: { trustPolicy: LEGACY_TRUST_POLICY }
   });
   assert.equal(runIdOnly.features[0]?.bestCase?.runId, "run-10");
   assert.equal(runIdOnly.features[0]?.executionResult, "FAIL");
@@ -1353,7 +1393,8 @@ test("latest execution record prefers explicit time and execution id over legacy
         lastResult: "PASS",
         lastExecuted: "2026-12-20"
       }
-    ]
+    ],
+    options: { trustPolicy: LEGACY_TRUST_POLICY }
   });
   assert.equal(legacyOnly.features[0]?.bestCase?.executedAt, "2026-12-20");
   assert.equal(legacyOnly.features[0]?.bestCase?.runId, null);
@@ -1368,7 +1409,8 @@ test("latest execution record prefers explicit time and execution id over legacy
         lastResult: "PASS",
         executions: [{ executedAt: "2026-12-23T00:00:00Z", note: "仅记录备注" }]
       }
-    ]
+    ],
+    options: { trustPolicy: LEGACY_TRUST_POLICY }
   });
   assert.equal(fallback.features[0]?.executionResult, "PASS");
   assert.equal(fallback.features[0]?.executionAt, "2026-12-23T00:00:00Z");
@@ -1421,7 +1463,10 @@ test("requirement-feature-case links expose matchedRequirementIds and linkedCase
       { id: "TC-002", title: "用户管理导出", req: "R2" }
     ]
   } satisfies Parameters<typeof analyzeCoverageGap>[0];
-  const report = analyzeCoverageGap(input);
+  const report = analyzeCoverageGap({
+    ...input,
+    options: { trustPolicy: LEGACY_TRUST_POLICY }
+  });
   const feature = report.features.find((item) => item.id === "PF-001");
   assert.equal(feature?.status, "COVERED");
   assert.deepEqual(feature?.matchedCaseIds, ["TC-001", "TC-002"]);
@@ -1463,7 +1508,10 @@ test("requirement-feature-case links expose matchedRequirementIds and linkedCase
   assert.match(md, /覆盖率策略：executionStrategy=any/);
   assert.match(md, /TC-001:passed/);
 
-  const mappedReport = analyzeCoverageGap({ ...input, options: { coveredThreshold: 1.1 } });
+  const mappedReport = analyzeCoverageGap({
+    ...input,
+    options: { coveredThreshold: 1.1, trustPolicy: LEGACY_TRUST_POLICY }
+  });
   assert.equal(mappedReport.features.find((item) => item.id === "PF-001")?.status, "MAPPED");
   const mappedMd = renderCoverageGapMarkdown(mappedReport);
   assert.match(mappedMd, /linked=2, executed=1, passed=1, failed=0, unknown=0, notExecuted=1/);
@@ -1542,6 +1590,10 @@ test("CLI loads coverage policy files and allows flag overrides", async () => {
         matrixPath,
         "--policy",
         policyPath,
+        "--allow-text-similarity",
+        "true",
+        "--allow-legacy-executions",
+        "true",
         "--out",
         path.join(workDir, "out", "policy.json"),
         "--json"
@@ -1606,6 +1658,10 @@ test("CLI loads coverage policy files and allows flag overrides", async () => {
         "considered",
         "--pass-denominator",
         "mapped",
+        "--allow-text-similarity",
+        "true",
+        "--allow-legacy-executions",
+        "true",
         "--out",
         path.join(workDir, "out", "override.json"),
         "--json"

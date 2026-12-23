@@ -2,7 +2,7 @@
 
 AI-driven Web testing agent built around **Ego as the primary browser execution engine**.
 
-> Status: P1 (live Ego integration), P2 (Intelligent Explorer), P3 + P3.1/P3.2/P3.2.2 (execution engine, safety foundations, execution hardening, diagnosis correlation, event attribution), P4 (network/console event capture + failure diagnosis), P4.1 (self-contained HTML report), P5 (coverage-gap analysis + dry-run supplemental cases), P5.1 (three coverage dimensions, step/assertion matching, integrity validation, advisory semantic matching, conservative risk policy), P5.2 (multi-case aggregation, latest-execution-record selection, configurable coverage policies, requirement→feature→case three-layer links) and P5.3 (trusted mappings with human review queue, generalized-label protection, unified execution records + Run Store, five trusted coverage metrics, formal-stat gating, Markdown/HTML coverage reports) are working. AutoQA can validate strict Test DSL v0.3 cases, apply risk policy and secret redaction, drive a real Ego browser through expanded actions, mask sensitive fields in screenshot evidence, read semantic snapshots, capture network/console events over CDP with accurate step attribution, diagnose failures deterministically, explore a multi-page site into a persisted feature map, persist run results/events/history, render a readable HTML report, and analyze feature/requirement/case coverage gaps with auditable mapping/execution evidence and generate dry-run supplemental candidates.
+> Status: P1 (live Ego integration), P2 (Intelligent Explorer), P3 + P3.1/P3.2/P3.2.2 (execution engine, safety foundations, execution hardening, diagnosis correlation, event attribution), P4 (network/console event capture + failure diagnosis), P4.1 (self-contained HTML report), P5 (coverage-gap analysis + dry-run supplemental cases), P5.1 (three coverage dimensions, step/assertion matching, integrity validation, advisory semantic matching, conservative risk policy), P5.2 (multi-case aggregation, latest-execution-record selection, configurable coverage policies, requirement→feature→case three-layer links), P5.3 (trusted mappings with human review queue, generalized-label protection, unified execution records + Run Store, five trusted coverage metrics, formal-stat gating, Markdown/HTML coverage reports) and P5.3.1 (conservative default trust policy, non-overwriting Run Store history, broader generic/table-label protection, real tester-bak data audit) are working. AutoQA can validate strict Test DSL v0.3 cases, apply risk policy and secret redaction, drive a real Ego browser through expanded actions, mask sensitive fields in screenshot evidence, read semantic snapshots, capture network/console events over CDP with accurate step attribution, diagnose failures deterministically, explore a multi-page site into a persisted feature map, persist run results/events/history, render a readable HTML report, and analyze feature/requirement/case coverage gaps with auditable mapping/execution evidence and generate dry-run supplemental candidates.
 
 ## Product principles
 
@@ -106,6 +106,7 @@ examples/
   p4-smoke/      # events fixture (requests, HTTP 500, refused request, console + page errors)
   p5-smoke.ts    # live Ego explore -> coverage-gap analysis -> supplemental candidates
   p53-smoke.ts   # live Ego explore + execute -> Run Store -> trusted coverage report (JSON/MD/HTML)
+  p531-real-audit.ts # tester-bak 习思三期 real-data migration/association audit (JSON/MD)
   explorer-smoke.ts # live P2 exploration against a multi-page fixture
   explorer-site/ # multi-page fixture site + local server helper
 tests/           # unit tests + live Ego tests (auto-skip when Ego is absent)
@@ -127,7 +128,7 @@ npm run typecheck
 npm test
 ```
 
-`npm test` runs the TypeScript build, unit tests, and the live Ego tests when `ego-browser` is in `PATH`. If Ego is not installed (for example on CI), live tests are skipped automatically.
+`npm test` runs the TypeScript build, unit tests, and the live Ego tests when `ego-browser` is in `PATH`. If Ego is not installed (for example on CI), live tests are skipped automatically; the real-project audit test (`tests/real-project-coverage.test.ts`) is likewise skipped when tester-bak 习思三期 report data is not available locally.
 
 ## Commands
 
@@ -158,6 +159,10 @@ npm run smoke:p5
 # P5.3 acceptance smoke: real Ego explore -> execute case -> Run Store ->
 # trusted coverage analysis with explicit mapping (JSON + Markdown + HTML)
 npm run smoke:p53
+
+# P5.3.1 real-project audit against tester-bak 习思三期 historical data
+# (auto-skips in tests when tester-bak data is absent)
+npm run audit:p531
 
 # Validate a test case against Test DSL v0.3
 npm run cli -- validate examples/p1-smoke/case.json
@@ -196,8 +201,10 @@ npm run cli -- supplement \
   --gap artifacts/coverage/coverage-gap.json \
   --out artifacts/coverage/supplemental-cases.json
 
-# P5.3: trusted coverage with explicit mappings, execution records / Run Store,
-# trust-policy flags and a self-contained HTML report
+# P5.3: trusted coverage with explicit mappings, execution records / Run Store
+# and a self-contained HTML report. Defaults are conservative (text similarity
+# and legacy lastResult/executions are untrusted); legacy projects may opt in
+# with --allow-text-similarity true --allow-legacy-executions true.
 npm run cli -- coverage \
   --feature-map artifacts/explorer/feature-map.json \
   --requirements cases/test-matrix.json \
@@ -205,7 +212,6 @@ npm run cli -- coverage \
   --mappings artifacts/coverage/mappings.json \
   --executions artifacts/coverage/executions.json \
   --runs-dir artifacts/runs \
-  --allow-legacy-executions false \
   --out artifacts/coverage/coverage-gap.json \
   --md artifacts/coverage/coverage-gap.md \
   --html artifacts/coverage/coverage-gap.html
@@ -311,7 +317,7 @@ Safety filters skip non-HTTP links, asset/download extensions, and destructive/l
 
 See [docs/test-case-dsl.md](docs/test-case-dsl.md) for the full DSL v0.3 reference.
 
-## Coverage gap analysis and supplemental cases (P5 / P5.1 / P5.2 / P5.3)
+## Coverage gap analysis and supplemental cases (P5 / P5.1 / P5.2 / P5.3 / P5.3.1)
 
 `src/coverage/` ports tester-bak's coverage workflow into AutoQA without browser dependencies:
 
@@ -322,8 +328,8 @@ See [docs/test-case-dsl.md](docs/test-case-dsl.md) for the full DSL v0.3 referen
 - **Advisory semantic matching (P5.1)**: `--semantic-suggestions <file>` (or `CoverageOptions.semanticSuggestions`) accepts structured AI suggestions with confidence/reason; unconfirmed suggestions only enter `semantic.reviewQueue` (high priority when `confidence >= semanticThreshold`, default `0.8`) and never change coverage, while `confirmed: true` human-approved suggestions promote a feature to `MAPPED` (never directly `COVERED`) with `matchSource: "semantic"`. `renderSemanticMatchingPrompt()` builds the AI prompt and `SemanticMatcher` is the provider interface.
 - **`autoqa supplement`** consumes a `coverage-gap.json` (or runs the analysis directly) and generates `CANDIDATE` / `PENDING` cases with `TC-SUP-xxx` ids, priority, requirement link, risk (`read-only` / `write` / `high-write` / `unknown`), DSL risk suggestion (`safe` / `caution` / `destructive`), `autoExecutable`, `requiresApproval`, `riskReason` and 3–5 numbered steps (including upload security probes and download auth checks). Unknown operations default to `unknown`/caution; only verified read-only patterns are auto-executable; write/high-write/unknown require human approval.
 - Outputs are JSON + Chinese Markdown (`coverage-gap.{json,md}`, `supplemental-cases.{json,md}`). Default thresholds: covered `0.72`, mapped `0.55`, ambiguous `0.45`, requirement `0.6`.
-- **Trusted mappings and review (P5.3)**: every feature↔case link is a typed mapping (`requirement-id` / `manual` / `step-match` / `assertion-match` / `text-similarity` / `semantic-suggestion`) with confidence, evidence, source and review status (`confirmed` / `pending` / `rejected`). A trust policy (`--allow-text-similarity`, `--text-similarity-threshold` default `0.72`, `--allow-step-assertion`, `--step-assertion-threshold` default `0.55`, `--allow-legacy-executions`) decides which deterministic matches are trusted; weaker candidates become `pending` review items and generalized labels (`查看`, `详情`, `1`, `往期活动`, ...) are downgraded to `AMBIGUOUS` instead of being counted as covered. Explicit mappings come from `--mappings <file>` (`{ featureId, caseId, mappingType?, source?, reviewStatus?, confirmedBy?, reason? }`); confirmed mappings drive coverage, pending/rejected entries are listed in the review queue.
-- **Unified execution records and Run Store (P5.3)**: engine-independent `TestExecutionRecord` (`runId`, `caseId`, `status`, `startedAt`, `finishedAt`, `engine`, `source`, `evidence`, environment...) with normalized status/source, `recordFromTestResult()` conversion from AutoQA results, and `ExecutionRecordStore` (mirrors `FileResultStore`: `<runsDir>/<project>/<runId>/execution-record.json`, filterable by project/batch/case/feature/status/source/time). `--executions <file>` (repeatable) and `--runs-dir <dir>` feed records into analysis; trusted records override legacy `lastResult`/`lastExecuted`, and `--allow-legacy-executions false` removes legacy evidence from trusted stats.
+- **Trusted mappings and review (P5.3 / P5.3.1)**: every feature↔case link is a typed mapping (`requirement-id` / `manual` / `step-match` / `assertion-match` / `text-similarity` / `semantic-suggestion`) with confidence, evidence, source and review status (`confirmed` / `pending` / `rejected`). The conservative default trust policy keeps plain text similarity **off** (`--allow-text-similarity` default `false`, threshold `0.72`), trusts step/assertion matches only at `>= 0.65` (`--allow-step-assertion` default `true`, `--step-assertion-threshold` default `0.65`) and treats legacy execution fields as untrusted (`--allow-legacy-executions` default `false`); legacy projects can opt in explicitly. Weaker candidates become `pending` review items, and generalized/table labels (`查看`, `详情`, `1`, `状态`, `作品名称`, `评分`, `往期活动`, ...) never produce trusted text mappings (downgraded to `AMBIGUOUS`/`GAP`). Explicit mappings come from `--mappings <file>` (`{ featureId, caseId, mappingType?, source?, reviewStatus?, confirmedBy?, reason? }`); confirmed mappings drive coverage, pending/rejected entries are listed in the review queue.
+- **Unified execution records and Run Store (P5.3 / P5.3.1)**: engine-independent `TestExecutionRecord` (`runId`, `caseId`, `status`, `startedAt`, `finishedAt`, `engine`, `source`, `evidence`, environment...) with normalized status/source, `recordFromTestResult()` conversion from AutoQA results, and `ExecutionRecordStore` (mirrors `FileResultStore`: `<runsDir>/<project>/<runId>/execution-record.json`, filterable by project/batch/case/feature/status/source/time). `save()` refuses to overwrite an existing `runId` (identical saves are idempotent; conflicting records throw `Duplicate execution runId ...`), preserving execution history. `--executions <file>` (repeatable) and `--runs-dir <dir>` feed records into analysis; trusted records override legacy `lastResult`/`lastExecuted`.
 - **Five trusted metrics and formal statistics (P5.3)**: `mappingCoverage`, `executionCoverage`, `featurePassCoverage` (denominator `consideredFeatures`), `caseExecutionCoverage` (denominator `totalCases`) and `executedCasePassRate` (denominator `executedCases`), plus `summary.totals`, `metricDenominators`, per-feature `trust`, per-case `caseExecutions`, `mappingSummary`, `executionDataSummary`, `lineage` and `formalStats` (`eligible` only when no error-level integrity issues, i.e. `blockingIssueCount === 0`). New integrity codes cover duplicate/conflicting mappings, unknown mapping/execution targets, untrusted execution sources, time anomalies and duplicate run ids.
 - **Markdown/HTML reports (P5.3)**: `coverage-gap.md` adds the mapping review queue (pending/rejected) and execution evidence chain; `--html <file>` renders a self-contained HTML report with five metric cards, review queue, integrity issues, gaps, weak matches, evidence chain and requirement issues.
 - **Safety**: candidate generation is dry-run only and never modifies case files or matrices; write/high-write/unknown candidates are not auto-executed; candidates are never counted as coverage and need human review.
@@ -353,6 +359,7 @@ See [docs/coverage.md](docs/coverage.md) for the full data model, options and ma
 - [x] P5.1 Coverage accuracy upgrade (mapping/execution/pass dimensions, step/assertion matching, integrity validation, advisory semantic matching with human confirmation gate, conservative risk policy)
 - [x] P5.2 Coverage engine refinement (multi-case aggregation, latest execution record priority, configurable coverage policy with `--policy`/strategy flags and denominators, requirement→feature→case three-layer links)
 - [x] P5.3 Coverage trust and auditability (typed mappings with review status/evidence, trust policy and generalized-label protection, unified execution records + `ExecutionRecordStore`, five trusted metrics with fixed denominators, formal-stat gating, mapping review queue, execution evidence chain, self-contained HTML report)
+- [x] P5.3.1 Trust hardening (conservative default trust policy with explicit legacy opt-in, higher step/assertion threshold, non-overwriting Run Store history with idempotent saves and duplicate visibility, broader generic/table-label protection, real tester-bak 习思三期 migration audit via `audit:p531` / `tests/real-project-coverage.test.ts`)
 - [ ] Agent orchestration (P6–P8: judgment integration, six-stage workflow, knowledge base)
 
 ## Safety and correctness

@@ -1,6 +1,6 @@
-# Coverage gap analysis and supplemental cases (P5 / P5.1 / P5.2 / P5.3)
+# Coverage gap analysis and supplemental cases (P5 / P5.1 / P5.2 / P5.3 / P5.3.1)
 
-P5 migrates the tester-bak coverage workflow (`tools/lib/coverage-core.js`, `tools/coverage-gap.js`, `tools/supplement-cases.js`) into AutoQA as a pure, engine-independent module under `src/coverage/`. P5.1 upgrades the engine with three coverage dimensions, step/assertion-level matching, data-integrity validation, an advisory semantic-matching layer, and a conservative supplemental risk policy. P5.2 refines coverage accuracy with multi-case aggregation, latest-execution-record selection, configurable coverage policies (execution/pass strategies and denominators) and requirement→feature→case three-layer associations. P5.3 makes coverage **trustworthy and reviewable**: explicit trust policies, typed mappings with review status and evidence, generalized-label protection, a unified execution-record model + Run Store, five trusted metrics with fixed denominators, formal-statistic gating, and JSON/Markdown/HTML reports with a human review queue.
+P5 migrates the tester-bak coverage workflow (`tools/lib/coverage-core.js`, `tools/coverage-gap.js`, `tools/supplement-cases.js`) into AutoQA as a pure, engine-independent module under `src/coverage/`. P5.1 upgrades the engine with three coverage dimensions, step/assertion-level matching, data-integrity validation, an advisory semantic-matching layer, and a conservative supplemental risk policy. P5.2 refines coverage accuracy with multi-case aggregation, latest-execution-record selection, configurable coverage policies (execution/pass strategies and denominators) and requirement→feature→case three-layer associations. P5.3 makes coverage **trustworthy and reviewable**: explicit trust policies, typed mappings with review status and evidence, generalized-label protection, a unified execution-record model + Run Store, five trusted metrics with fixed denominators, formal-statistic gating, and JSON/Markdown/HTML reports with a human review queue. P5.3.1 tightens the defaults and history guarantees: conservative default trust policy (text similarity and legacy execution fields are untrusted unless explicitly enabled), higher step/assertion threshold (`0.65`), broader generalized/table-label protection, and a Run Store that never overwrites an existing execution history record with a duplicate `runId`.
 
 The analyzer consumes AutoQA feature maps produced by `autoqa explore` (or legacy tester-bak `page-baseline.json` files) plus requirements and test cases, and emits:
 
@@ -265,17 +265,19 @@ Coverage is only as trustworthy as the feature↔case links behind it. P5.3 repl
 
 ### Trust policy
 
-Reports embed `trustPolicy` and `lineage`; defaults:
+Reports embed `trustPolicy` and `lineage`. P5.3.1 conservative defaults:
 
 ```json
 {
-  "allowTextSimilarity": true,
+  "allowTextSimilarity": false,
   "textSimilarityThreshold": 0.72,
   "allowStepAssertion": true,
-  "stepAssertionThreshold": 0.55,
-  "allowLegacyExecutions": true
+  "stepAssertionThreshold": 0.65,
+  "allowLegacyExecutions": false
 }
 ```
+
+Plain title/tag text similarity is **not trusted by default**; legacy `lastResult`/`executions[]` fields are **not counted as trusted execution evidence by default**. Legacy projects can opt in explicitly with `--allow-text-similarity true` and/or `--allow-legacy-executions true` (or `CoverageOptions.trustPolicy`). Step/assertion matching stays enabled by default but requires a stricter `0.65` threshold.
 
 `resolveTrustPolicy()` validates booleans and `0..1` thresholds and throws `Invalid trust policy: <key> must be ...`.
 
@@ -288,7 +290,7 @@ Deterministic mappings are built per feature:
 
 ### Generalized-label protection
 
-`isGeneralizedLabel(label)` returns true for: empty labels, pure digits, labels of length ≤ 1, a built-in generic vocabulary (`查看`/`查看详情`/`详情`/`首页`/`主页`/`返回`/`更多`/`按钮`/`操作`/`编辑`/`删除`/`新增`/`保存`/`提交`/`确认`/`查询`/`搜索`/`筛选`/`导出`/`导入`/`下载`/`上传`/`登录`/`退出`/`关闭`/`新建`/`列表`/`表格`/`菜单`/`页签`/`链接`/`输入`/`输入框`/`接口`/`是`/`否`/`上一页`/`下一页` and English equivalents such as `view`/`detail`/`home`/`index`/`button`/`btn`/`menu`/`link`/`tab`/`input`/`ok`/`confirm`/`save`/`submit`/`delete`/`search`/`export`/`login`/`logout`...), or a generic word followed by a control-type suffix (`按钮`/`菜单`/`链接`/`页签`/`输入框`/`控件`/`button`/`btn`/`menu`/`link`/`tab`/`input`). A feature whose label is generalized cannot be classified `COVERED`/`MAPPED` from text similarity alone: if it would otherwise be mapped it is downgraded to `AMBIGUOUS` (reason explains the generalized label and candidate cases), and `trust` only becomes mapped through a confirmed explicit mapping (or requirement link).
+`isGeneralizedLabel(label)` returns true for: empty labels, pure digits, labels of length ≤ 1, a built-in generic vocabulary (`查看`/`查看详情`/`详情`/`首页`/`主页`/`返回`/`更多`/`按钮`/`操作`/`编辑`/`删除`/`新增`/`保存`/`提交`/`确认`/`查询`/`搜索`/`筛选`/`导出`/`导入`/`下载`/`上传`/`登录`/`退出`/`关闭`/`新建`/`列表`/`表格`/`菜单`/`页签`/`链接`/`输入`/`输入框`/`接口`/`是`/`否`/`上一页`/`下一页`, generic table/column labels `状态`/`类型`/`名称`/`标题`/`时间`/`日期`/`排序`/`序号`/`编号`/`备注`/`描述`/`内容`/`结果`/`原因`/`上传者`/`上传时间`/`创建时间`/`更新时间`/`操作人`/`作品名称`/`评分`/`票数`, and English equivalents such as `view`/`detail`/`home`/`index`/`button`/`btn`/`menu`/`link`/`tab`/`input`/`ok`/`confirm`/`save`/`submit`/`delete`/`search`/`export`/`login`/`logout`/`id`/`name`/`title`/`type`/`status`/`time`/`date`/`remark`/`description`/`result`/`reason`...), or a generic word followed by a control-type suffix (`按钮`/`菜单`/`链接`/`页签`/`输入框`/`控件`/`button`/`btn`/`menu`/`link`/`tab`/`input`). A feature whose label is generalized cannot be classified `COVERED`/`MAPPED` from text similarity alone: if it would otherwise be mapped it is downgraded to `AMBIGUOUS` (reason explains the generalized label and candidate cases), and `trust` only becomes mapped through a confirmed explicit mapping (or requirement link).
 
 ### Merging and precedence
 
@@ -337,9 +339,12 @@ P5.3 introduces an engine-independent execution record:
       execution-record.json   # { schemaVersion: "autoqa.execution-record.v1", savedAt, record }
 ```
 
-- `save(record)` normalizes/validates the record (invalid input throws), writes `execution-record.json` and returns `{ runId, caseId, project, recordPath, record }`.
-- `list(filter)` scans recursively for `execution-record.json` (skipping `node_modules` and dot directories), deduplicates by `runId` (highest `savedAt` wins), supports `project`, `batchId`, `caseId`, `featureId` (matches `featureIds`), `status`, `source`, `since`/`until` (compared against `startedAt ?? finishedAt`; invalid filter timestamps throw), and returns records sorted by `compareExecutionRecords()`. Helpers: `saveExecutionRecords(records, baseDir, options?)`, `listExecutionRecords(baseDir, filter?)`.
-- `loadExecutionRecordsFromRunsDir(runsDir)` is the bridge from existing AutoQA runs: it scans `result.json` files, accepts persisted `{ result }` wrappers or bare `TestResult`s, takes `runId` from the record, `result.runId` or the run directory name, attaches sibling `events.json` as `eventsUri`, and converts each run via `recordFromTestResult(..., { source: "autoqa" })`. Unparseable files/non-run entries are skipped and reported in `warnings`.
+- `save(record)` normalizes/validates the record (invalid input throws), then **protects execution history**:
+  - if `execution-record.json` already exists for the same project + `runId` with an identical normalized record and schema version, the save is idempotent and returns the existing path without rewriting the file (preserving original `savedAt`);
+  - if an existing record differs (status, case, evidence, timestamps...), it throws `Duplicate execution runId "<runId>": refusing to overwrite existing execution record at <path>` and leaves the file untouched;
+  - otherwise it writes `execution-record.json` and returns `{ runId, caseId, project, recordPath, record }`.
+- `list(filter)` scans recursively for `execution-record.json` (skipping `node_modules` and dot directories), does **not** silently drop duplicate `runId` files (so cross-project/manual duplicates remain visible and trigger `DUPLICATE_EXECUTION_RUN_ID` in integrity validation), supports `project`, `batchId`, `caseId`, `featureId` (matches `featureIds`), `status`, `source`, `since`/`until` (compared against `startedAt ?? finishedAt`; invalid filter timestamps throw), and returns records sorted by `compareExecutionRecords()`. Helpers: `saveExecutionRecords(records, baseDir, options?)`, `listExecutionRecords(baseDir, filter?)`.
+- `loadExecutionRecordsFromRunsDir(runsDir)` is the bridge from existing AutoQA runs: it scans `result.json` files, accepts persisted `{ result }` wrappers or bare `TestResult`s, takes `runId` from the record, `result.runId` or the run directory name, attaches sibling `events.json` as `eventsUri`, and converts each run via `recordFromTestResult(..., { source: "autoqa" })`. Unparseable files/non-run entries are skipped and reported in `warnings`. When two persisted runs share a `runId`, it adds a warning (`duplicate runId ...; keeping both for integrity validation`) and returns both records so formal statistics are blocked by `DUPLICATE_EXECUTION_RUN_ID`.
 
 ### Effective execution and legacy fallback
 
@@ -564,25 +569,33 @@ Candidates are **not** counted as coverage; only existing cases contribute to ma
 - P5.1 differences from P5: summary/Markdown include three dimensions; requirement case counts ignore missing case ids; unknown risk is `unknown`/caution instead of read-only; supplemental cases include `requiresApproval` and `riskReason`.
 - P5.2 differences from P5.1: execution/pass are aggregated over all linked cases per `policy` (defaults keep single-case behavior); execution records are selected by explicit time/runId instead of always preferring `lastResult`; `executionStatus` adds `partial`; execution/pass denominators are configurable; features expose `matchedRequirementIds`/`executionSummary`/`executionAt` and requirements expose `linkedCases`.
 - P5.3 differences from P5.2:
-  - Text/step/assertion matches below the trust thresholds now become **pending** mappings instead of trusted links, and generalized labels (`1`/`2`/`往期活动`/`AI问答`/`查看` ...) are downgraded to `AMBIGUOUS` instead of being counted `COVERED` from label similarity. On the real `reports/习思三期` baseline this lowers default `covered` from 112 to 94 (and trusted `passedFeatures` from 37 to 32); the drop is intentional — those features now require a confirmed mapping or real requirement link.
+  - Text/step/assertion matches below the trust thresholds now become **pending** mappings instead of trusted links, and generalized labels (`1`/`2`/`往期活动`/`AI问答`/`查看` ...) are downgraded to `AMBIGUOUS` instead of being counted `COVERED` from label similarity. The drop is intentional — those features now require a confirmed mapping or real requirement link.
   - Summary adds the five trusted metrics (`mappingCoverage`, `executionCoverage`, `featurePassCoverage`, `caseExecutionCoverage`, `executedCasePassRate`) with fixed denominators, `totals`, `metricDenominators`, `pendingMappingCount`, `formalStatsEligible`; legacy P5.2 rates remain for compatibility.
   - Explicit `--mappings`, `--executions`/`--runs-dir` and the trust policy are new inputs; `allowLegacyExecutions: false` turns legacy `lastResult`/`lastExecuted` into untrusted evidence.
   - Markdown gains mapping review queue and execution evidence sections; `--html` writes a self-contained HTML report.
   - New integrity codes (`DUPLICATE_FEATURE_ID`, `DUPLICATE_MAPPING`, `CONFLICTING_MAPPING`, `MAPPING_UNKNOWN_FEATURE`, `MAPPING_UNKNOWN_CASE`, `EXECUTION_UNKNOWN_CASE`, `UNTRUSTED_EXECUTION_SOURCE`, `EXECUTION_TIME_ANOMALY`, `DUPLICATE_EXECUTION_RUN_ID`) and `blockingIssueCount`/`formalStats`.
+- P5.3.1 differences from P5.3:
+  - Default trust policy is conservative: `allowTextSimilarity: false`, `stepAssertionThreshold: 0.65`, `allowLegacyExecutions: false`. Legacy projects must opt in explicitly (`--allow-text-similarity true`, `--allow-legacy-executions true`, or `--step-assertion-threshold 0.55`).
+  - Generic table/column labels (`状态`/`类型`/`名称`/`时间`/`上传者`/`票数`/`作品名称`/`评分` ...) are now treated as generalized labels and never produce confirmed text-similarity mappings. On `reports/习思三期` this removes false confirmations such as `状态` → 86 cases and lowers legacy-opt-in `covered` from 94 to 86 (`ambiguous` 22 → 30).
+  - `ExecutionRecordStore.save()` no longer overwrites an existing `runId` file: identical saves are idempotent, conflicting records throw `Duplicate execution runId ...`. `list()` keeps duplicate-`runId` entries visible for integrity validation, and `loadExecutionRecordsFromRunsDir()` warns on duplicates.
+  - Added real-project audit (`npm run audit:p531`, `tests/real-project-coverage.test.ts`, auto-skipped when tester-bak data is unavailable).
 
-### Real-data drill (P5.3)
+### Real-data drill (P5.3.1, 习思三期)
 
-Verified against `reports/习思三期/{page-baseline.json,test-matrix.json}` (34 requirements, 287 cases, 140 considered features):
+`npm run audit:p531` verifies `reports/习思三期/{page-baseline.json,test-matrix.json}` (34 requirements, 287 historical cases, 140 considered features; 217 cases carry legacy results: 206 passed / 9 failed / 2 unknown):
 
-- Default CLI (no explicit mappings/executions): mapping coverage `67.1%` (94/140), execution coverage `67.1%` (94/140), feature pass coverage `22.9%` (32/140), executed-case pass rate `94.9%` (206/217), case execution coverage `75.6%` (217/287); mappings `total=1715 confirmed=1359 pending=356 rejected=0`; formal stats `eligible`.
-- With an explicit confirmed manual mapping and imported execution record (`--mappings`, `--executions`): mapping coverage `67.9%` (95/140), execution coverage `67.9%` (95/140), feature pass coverage `23.6%` (33/140), executed-case pass rate `95.9%` (208/217); mappings `total=1716 confirmed=1360 pending=356`; formal stats `eligible`.
+- **Conservative defaults** (no opt-in): formal stats `eligible`, integrity `valid` (0 issues, 0 orphan requirement links, 0 missing requirements); mappings `total=1715 confirmed=0 pending=1715`; all five trusted metrics are `0%`; `legacyCases=217`, `legacyTrustedCases=0`.
+- **Legacy opt-in** (`--allow-text-similarity true --allow-legacy-executions true`): formal stats `eligible`, integrity `valid`; mapping coverage `61.4%` (86/140), execution coverage `61.4%` (86/140), feature pass coverage `21.4%` (30/140), executed-case pass rate `94.9%` (206/217), case execution coverage `75.6%` (217/287); mappings `total=1715 confirmed=1171 pending=544 rejected=0`; `legacyTrustedCases=217`; mapped cases `158`.
+- **Accuracy checks**: 0 generalized-label confirmed mappings; `状态` features (`PF-100`, `PF-131`), numeric labels (`1`/`2`/`3`), and table columns (`作品名称`/`评分`/`上传时间`) are never trusted by text similarity; all confirmed mappings have confidence in `[0.725, 0.93]`; every requirement has existing linked cases (`withoutCases=0`).
+- **Comparison with the old tester-bak report**: old `coverage-gap.json` reported `covered=112`, `ambiguous=4`; P5.3.1 opt-in reports `covered=86`, `ambiguous=30` because 26 generalized/table-label features are now protected instead of counted as covered.
 
 ## Verification
 
 ```bash
-npm test                     # includes tests/coverage.test.ts (ported tester-bak self-test, dimensions, steps/assertions, integrity, semantic gate, risk policy, P5.2 multi-case aggregation/policy/execution-record selection/three-layer links, IO/CLI tests) and tests/coverage-p53.test.ts (trusted mappings/review, integrity blocking, execution-record precedence/legacy gate, trust-policy metrics, Run Store queries, loaders, CLI)
+npm test                     # includes tests/coverage.test.ts (ported tester-bak self-test, dimensions, steps/assertions, integrity, semantic gate, risk policy, P5.2 multi-case aggregation/policy/execution-record selection/three-layer links, IO/CLI tests), tests/coverage-p53.test.ts (trusted mappings/review, integrity blocking, execution-record precedence/legacy gate, trust-policy metrics and P5.3.1 conservative defaults/history protection, Run Store queries, loaders, CLI) and tests/real-project-coverage.test.ts (real 习思三期 audit; auto-skips when tester-bak data is absent)
 npm run smoke:p5             # real Ego explore -> coverage analysis -> supplementary candidates
 npm run smoke:p53            # real Ego explore -> execute case -> Run Store -> trusted coverage report (JSON/MD/HTML)
+npm run audit:p531           # real tester-bak 习思三期 migration/association audit -> artifacts/p531-real/audit.{json,md}
 ```
 
-`smoke:p53` (`examples/p53-smoke.ts`) explores `examples/explorer-site/features.html` with the live Ego adapter, executes a real DSL case, saves the run through `FileResultStore`/`ExecutionRecordStore`, loads it back with `loadExecutionRecordsFromRunsDir()`, runs `analyzeCoverageGap()` with an explicit mapping and writes `artifacts/p53-smoke/coverage-gap.{json,md,html}`; it requires `ego-browser` in `PATH`.
+`smoke:p53` (`examples/p53-smoke.ts`) explores `examples/explorer-site/features.html` with the live Ego adapter, executes a real DSL case, saves the run through `FileResultStore`/`ExecutionRecordStore`, loads it back with `loadExecutionRecordsFromRunsDir()`, runs `analyzeCoverageGap()` with an explicit mapping and writes `artifacts/p53-smoke/coverage-gap.{json,md,html}`; it requires `ego-browser` in `PATH`. With P5.3.1 defaults only the explicit mapping/requirement link is trusted (observed: `mappingCoverage=4.3% (1/23)`, 2 textual candidates pending), while the target feature remains trusted-mapped and passed via its real `autoqa` execution record.

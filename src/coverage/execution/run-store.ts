@@ -140,6 +140,37 @@ export class ExecutionRecordStore {
     const runSegment = safeSegment(normalized.runId, "run");
     const directory = path.join(this.baseDir, projectSegment, runSegment);
     const recordPath = path.join(directory, "execution-record.json");
+    if (await exists(recordPath)) {
+      let existingPersisted: unknown;
+      try {
+        existingPersisted = JSON.parse(await readFile(recordPath, "utf8"));
+      } catch {
+        existingPersisted = null;
+      }
+      const existingRecord =
+        isRecord(existingPersisted) && isRecord(existingPersisted.record)
+          ? normalizeExecutionRecord(existingPersisted.record)
+          : null;
+      const sameSchema =
+        isRecord(existingPersisted) &&
+        existingPersisted.schemaVersion === EXECUTION_RECORD_SCHEMA_VERSION;
+      if (
+        sameSchema &&
+        existingRecord !== null &&
+        JSON.stringify(existingRecord) === JSON.stringify(normalized)
+      ) {
+        return {
+          runId: normalized.runId,
+          caseId: normalized.caseId,
+          project: normalized.project ?? "default",
+          recordPath,
+          record: existingRecord
+        };
+      }
+      throw new Error(
+        `Duplicate execution runId "${normalized.runId}": refusing to overwrite existing execution record at ${recordPath}`
+      );
+    }
     const persisted: PersistedExecutionRecord = {
       schemaVersion: EXECUTION_RECORD_SCHEMA_VERSION,
       savedAt: this.now().toISOString(),
@@ -163,7 +194,6 @@ export class ExecutionRecordStore {
     const warnings: string[] = [];
     await collectFiles(this.baseDir, "execution-record.json", files, warnings);
     const records: TestExecutionRecord[] = [];
-    const seen = new Set<string>();
     for (const file of files) {
       let parsed: unknown;
       try {
@@ -175,8 +205,6 @@ export class ExecutionRecordStore {
         isRecord(parsed) && isRecord(parsed.record) ? parsed.record : parsed;
       const record = normalizeExecutionRecord(rawRecord);
       if (!record) continue;
-      if (seen.has(record.runId)) continue;
-      seen.add(record.runId);
       if (matchesFilter(record, filter, sinceMs, untilMs)) records.push(record);
     }
     return records.sort(compareExecutionRecords);
@@ -258,6 +286,7 @@ export async function loadExecutionRecordsFromRunsDir(
   const files: string[] = [];
   await collectFiles(resolved, "result.json", files, warnings);
   const records: TestExecutionRecord[] = [];
+  const seenRunIds = new Map<string, string>();
   for (const file of files) {
     let parsed: unknown;
     try {
@@ -283,7 +312,16 @@ export async function loadExecutionRecordsFromRunsDir(
     if (run.batchId !== undefined) options.batchId = run.batchId;
     if (await exists(eventsPath)) options.eventsUri = eventsPath;
     try {
-      records.push(recordFromTestResult(run.result, options));
+      const record = recordFromTestResult(run.result, options);
+      const previous = seenRunIds.get(record.runId);
+      if (previous !== undefined) {
+        warnings.push(
+          `${file}: duplicate runId ${record.runId} (already loaded from ${previous}); keeping both for integrity validation`
+        );
+      } else {
+        seenRunIds.set(record.runId, file);
+      }
+      records.push(record);
     } catch (cause) {
       warnings.push(
         `${file}: failed to convert run ${run.runId}: ${cause instanceof Error ? cause.message : String(cause)}`

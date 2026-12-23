@@ -35,18 +35,21 @@ export const COVERAGE_MAPPING_REVIEW_STATUSES: readonly CoverageMappingReviewSta
 ];
 
 /**
- * Default trust policy:
- * - legacy `lastResult` / `executions[]` stay accepted for backward compatibility
- * - deterministic step/assertion matches are trusted above the mapped threshold
- * - plain title/tag text similarity is only trusted at the covered threshold
- *   and never for pure generic labels (查看/详情/首页/...)
+ * Conservative default trust policy (P5.3.1):
+ * - plain title/tag text similarity is NOT trusted by default; it becomes
+ *   `pending` review evidence unless explicitly enabled
+ * - deterministic step/assertion matches require a higher threshold (0.65)
+ * - legacy `lastResult` / `executions[]` fields are not counted as trusted
+ *   execution evidence unless explicitly enabled for legacy projects
+ * - pure generic labels (查看/详情/首页/1/...) are never trusted by text
+ *   similarity, even when text similarity is enabled
  */
 export const DEFAULT_TRUST_POLICY: CoverageTrustPolicy = {
-  allowTextSimilarity: true,
+  allowTextSimilarity: false,
   textSimilarityThreshold: 0.72,
   allowStepAssertion: true,
-  stepAssertionThreshold: 0.55,
-  allowLegacyExecutions: true
+  stepAssertionThreshold: 0.65,
+  allowLegacyExecutions: false
 };
 
 function validateThreshold(name: keyof CoverageTrustPolicy, value: unknown, fallback: number): number {
@@ -303,6 +306,28 @@ const GENERALIZED_LABELS = new Set([
   "好",
   "上一页",
   "下一页",
+  "状态",
+  "类型",
+  "名称",
+  "标题",
+  "时间",
+  "日期",
+  "排序",
+  "序号",
+  "编号",
+  "备注",
+  "描述",
+  "内容",
+  "结果",
+  "原因",
+  "上传者",
+  "上传时间",
+  "创建时间",
+  "更新时间",
+  "操作人",
+  "作品名称",
+  "评分",
+  "票数",
   "view",
   "detail",
   "details",
@@ -348,7 +373,18 @@ const GENERALIZED_LABELS = new Set([
   "page",
   "list",
   "table",
-  "form"
+  "form",
+  "id",
+  "name",
+  "title",
+  "type",
+  "status",
+  "time",
+  "date",
+  "remark",
+  "description",
+  "result",
+  "reason"
 ]);
 
 /**
