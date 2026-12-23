@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>AutoQA Explorer Demo 首页</title>
+  <style>
+    body { font-family: sans-serif; margin: 24px; }
+    nav a { margin-right: 12px; }
+    [hidden] { display: none; }
+    section { margin: 16px 0; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>AutoQA 示例系统</h1>
+    <nav aria-label="主导航">
+      <a href="/features.html">功能特性</a>
+      <a href="/about.html">关于我们</a>
+      <a href="/help.html">帮助中心</a>
+      <a href="/logout">退出登录</a>
+      <a href="https://example.com/" target="_blank">外部链接</a>
+      <a href="/logo.png">Logo</a>
+    </nav>
+  </header>
+  <main>
+    <div role="tablist">
+      <button role="tab" aria-selected="true" type="button">概览</button>
+      <button role="tab" type="button">详情</button>
+    </div>
+    <section>
+      <button id="more" type="button" aria-expanded="false">更多操作</button>
+      <div id="more-menu" hidden>
+        <button id="refresh" type="button">刷新数据</button>
+        <a href="/report.pdf" download>导出报表</a>
+      </div>
+    </section>
+    <section>
+      <label for="kw">关键词</label>
+      <input id="kw" name="kw" placeholder="请输入关键词">
+      <label for="status">状态</label>
+      <select id="status" name="status">
+        <option>全部</option>
+        <option>启用</option>
+      </select>
+      <textarea id="note" name="note" aria-label="备注"></textarea>
+      <input id="file" type="file" aria-label="上传附件">
+    </section>
+    <section>
+      <button id="search" type="button">搜索</button>
+      <a href="/features.html">了解功能</a>
+    </section>
+    <table>
+      <tr>
+        <td>示例数据</td>
+        <td><button type="button">查看详情</button></td>
+      </tr>
+    </table>
+    <p id="api-status">正在加载...</p>
+  </main>
+  <script>
+    document.getElementById("more").addEventListener("click", () => {
+      const menu = document.getElementById("more-menu");
+      const opening = menu.hidden;
+      menu.hidden = !opening;
+      document.getElementById("more").setAttribute("aria-expanded", String(opening));
+    });
+    document.getElementById("refresh").addEventListener("click", () => {
+      document.getElementById("api-status").textContent = "已刷新";
+    });
+    fetch("/api/features")
+      .then((response) => response.json())
+      .then(() => {
+        document.getElementById("api-status").textContent = "功能列表加载完成";
+      })
+      .catch(() => {
+        document.getElementById("api-status").textContent = "加载失败";
+      });
+  </script>
+</body>
+</html>

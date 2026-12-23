@@ -1,16 +1,34 @@
 /**
  * AutoQA depends on this small contract, not on a particular Ego API version.
- * The concrete adapter must be implemented only after verifying the installed
- * Ego Lite package/CLI and its supported methods.
+ * The live implementation in ./live-adapter.ts targets the verified Ego Lite
+ * TaskSpace v2 API (see docs/architecture.md).
  */
 export interface EgoPageAdapter {
-  goto(url: string, options?: { timeoutMs?: number }): Promise<void>;
-  snapshot(): Promise<string>;
+  goto(
+    url: string,
+    options?: { timeoutMs?: number; waitUntil?: "commit" | "domcontentloaded" | "load" | "networkidle" }
+  ): Promise<void>;
+  snapshot(options?: {
+    scope?: "full_page" | "only_within_viewport" | "subtree";
+    root?: string;
+    includeActionMarks?: boolean;
+    includeStableLocator?: boolean;
+  }): Promise<string>;
   getText(): Promise<string>;
+  title?(): Promise<string>;
   click(target: string, options?: { timeoutMs?: number }): Promise<void>;
   fill(target: string, value: string, options?: { timeoutMs?: number }): Promise<void>;
   isVisible(target: string): Promise<boolean>;
   count(target: string): Promise<number>;
+  /**
+   * Runs a self-contained function or expression in the page and returns
+   * JSON-serializable data. Used by the Intelligent Explorer for structured
+   * DOM extraction; keep callbacks free of outer closures.
+   */
+  evaluate?<T = unknown>(
+    script: string | ((...args: any[]) => T),
+    arg?: unknown
+  ): Promise<T>;
   currentUrl(): Promise<string>;
   screenshot(path: string): Promise<void>;
   close?(): Promise<void>;
@@ -18,21 +36,32 @@ export interface EgoPageAdapter {
 
 export interface EgoTaskSpaceAdapter {
   readonly id: string;
+  readonly name?: string;
   page(label?: string): EgoPageAdapter;
-  close?(): Promise<void>;
+  /**
+   * Ends the Ego goal. In Ego this maps to `task.finish({ keep })`; it closes
+   * agent-owned Pages and releases the TaskSpace. It is not equivalent to
+   * closing a single Page.
+   */
+  finish(options?: { keep?: "all" | string[] }): Promise<void>;
 }
 
 export interface EgoRuntimeAdapter {
   readonly runtimeName: "ego";
   readonly runtimeVersion: string;
   createTaskSpace(name: string): Promise<EgoTaskSpaceAdapter>;
-  useTaskSpace?(id: string): Promise<EgoTaskSpaceAdapter>;
+  useTaskSpace?(nameOrId: string): Promise<EgoTaskSpaceAdapter>;
+  /** Releases the adapter transport/process. Does not belong to runner logic. */
+  close?(): Promise<void>;
 }
 
 export interface EgoRuntimeInfo {
   installed: boolean;
   version?: string;
   executable?: string;
+  chromiumVersion?: string;
+  nodeVersion?: string;
+  skillGuideVersion?: string;
   checkedAt: string;
   notes: string[];
 }

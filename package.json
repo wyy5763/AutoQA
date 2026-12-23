@@ -11,7 +11,11 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc",
     "test": "npm run build && node --test dist/tests/*.test.js",
-    "test:unit": "npm test"
+    "test:unit": "npm test",
+    "doctor": "npm run build && node dist/src/cli/index.js doctor",
+    "cli": "node dist/src/cli/index.js",
+    "smoke:p1": "npm run build && node dist/examples/p1-smoke.js",
+    "smoke:p2": "npm run build && node dist/examples/explorer-smoke.js"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

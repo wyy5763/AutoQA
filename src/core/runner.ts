@@ -1,6 +1,7 @@
 import type { AssertionResult, TestCase, TestResult, TestStatus } from "./types.js";
 import type { EgoPageAdapter, EgoRuntimeAdapter } from "../ego/contracts.js";
 import { evaluateAssertion } from "../assertions/engine.js";
+import { FileEvidenceManager } from "../evidence/manager.js";
 
 export interface RunnerOptions {
   runtime: EgoRuntimeAdapter;
@@ -16,6 +17,7 @@ export async function runCase(testCase: TestCase, options: RunnerOptions): Promi
   const steps: TestResult["steps"] = [];
   const assertions: AssertionResult[] = [];
   const evidence: TestResult["evidence"] = [];
+  const evidenceManager = options.evidenceDir ? new FileEvidenceManager(options.evidenceDir) : undefined;
   let status: TestStatus = "passed";
   let error: string | undefined;
   let task: Awaited<ReturnType<EgoRuntimeAdapter["createTaskSpace"]>> | undefined;
@@ -66,8 +68,24 @@ export async function runCase(testCase: TestCase, options: RunnerOptions): Promi
     error = errorMessage(cause);
     emit("case:failed", { error });
   } finally {
+    // Evidence must be captured before Ego closes the Page and finishes the space.
+    if (evidenceManager && page) {
+      const label = status === "passed" ? "final" : "failure";
+      try {
+        evidence.push(await evidenceManager.captureScreenshot(page, testCase.id, label));
+      } catch (cause) {
+        emit("evidence:failed", { kind: "screenshot", error: errorMessage(cause) });
+      }
+      try {
+        evidence.push(await evidenceManager.captureSnapshot(page, testCase.id, label));
+      } catch (cause) {
+        emit("evidence:failed", { kind: "snapshot", error: errorMessage(cause) });
+      }
+    }
+    // Ego lifecycle: closing a Page only closes that tab. Finishing the
+    // TaskSpace (task.finish({ keep: [] })) is the goal-end release protocol.
     try { await page?.close?.(); } catch { /* cleanup must not mask test result */ }
-    try { await task?.close?.(); } catch { /* cleanup must not mask test result */ }
+    try { await task?.finish({ keep: [] }); } catch { /* cleanup must not mask test result */ }
   }
 
   const finished = now();

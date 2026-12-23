@@ -27,9 +27,9 @@ This document records the first-pass migration boundary based on the accessible 
 
 ## Immediate next tasks
 
-1. Verify installed Ego version and current TaskSpace/Page API.
-2. Implement and smoke-test `EgoRuntimeAdapter` using that exact API.
-3. Add adapter contract tests and a non-production live smoke test.
-4. Port baseline schema and menu expansion into Intelligent Explorer.
-5. Add normalized network events and evidence capture.
+1. ~~Verify installed Ego version and current TaskSpace/Page API.~~ (done: ego-browser 0.6.5.39 / guide v2.3.1)
+2. ~~Implement and smoke-test `EgoRuntimeAdapter` using that exact API.~~ (done)
+3. ~~Add adapter contract tests and a non-production live smoke test.~~ (done)
+4. ~~Port baseline schema and menu expansion into Intelligent Explorer.~~ (done: `src/explorer/`, `autoqa explore`, `smoke:p2`)
+5. Add normalized network events and extend evidence capture. (next)
 6. Port coverage-gap and supplemental-case generation.

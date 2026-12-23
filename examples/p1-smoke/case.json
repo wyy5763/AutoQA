@@ -1,0 +1,21 @@
+{
+  "id": "P1-SMOKE-001",
+  "title": "真实浏览器登录流程冒烟",
+  "project": "autoqa",
+  "environment": "local-fixture",
+  "priority": "P1",
+  "risk": "safe",
+  "steps": [
+    { "id": "S1", "action": "goto", "value": "/login.html" },
+    { "id": "S2", "action": "fill", "target": "css=#username", "value": "qa-user" },
+    { "id": "S3", "action": "fill", "target": "css=#password", "value": "qa-pass" },
+    { "id": "S4", "action": "click", "target": "role:button[name=\"登录\"]" },
+    { "id": "S5", "action": "wait", "target": "登录成功", "timeoutMs": 5000 }
+  ],
+  "assertions": [
+    { "type": "url", "expected": "#dashboard", "mode": "contains" },
+    { "type": "text", "expected": "登录成功", "mode": "contains" },
+    { "type": "visible", "target": "css=#welcome" },
+    { "type": "count", "target": "role:button", "expected": 2 }
+  ]
+}
