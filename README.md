@@ -2,7 +2,7 @@
 
 AI-driven Web testing agent built around **Ego as the primary browser execution engine**.
 
-> Status: P1 (live Ego integration), P2 (Intelligent Explorer), P3 + P3.1/P3.2 (execution engine, safety foundations, execution hardening, diagnosis correlation) and P4 (network/console event capture + failure diagnosis) are working. AutoQA can validate strict Test DSL v0.3 cases, apply risk policy and secret redaction, drive a real Ego browser through expanded actions, mask sensitive fields in screenshot evidence, read semantic snapshots, capture network/console events over CDP with accurate step attribution, diagnose failures deterministically, explore a multi-page site into a persisted feature map, and persist run results, events and append-only history.
+> Status: P1 (live Ego integration), P2 (Intelligent Explorer), P3 + P3.1/P3.2/P3.2.2 (execution engine, safety foundations, execution hardening, diagnosis correlation, event attribution), P4 (network/console event capture + failure diagnosis) and P4.1 (self-contained HTML report) are working. AutoQA can validate strict Test DSL v0.3 cases, apply risk policy and secret redaction, drive a real Ego browser through expanded actions, mask sensitive fields in screenshot evidence, read semantic snapshots, capture network/console events over CDP with accurate step attribution, diagnose failures deterministically, explore a multi-page site into a persisted feature map, persist run results/events/history, and render a readable HTML report.
 
 ## Product principles
 
@@ -33,6 +33,7 @@ AutoQA Core
   ├─ Event Bus + Network/Console Inspector (normalized CDP events)
   ├─ Failure Diagnosis (deterministic rule-based classification)
   ├─ Result Store (result.json + evidence-index.json + events.json + history.jsonl)
+  ├─ HTML Report Generator (steps + assertions + evidence + events + diagnosis)
   ├─ Intelligent Explorer (feature map + snapshots + API capture)
   └─ Result Model
           │
@@ -65,6 +66,7 @@ src/
   secrets/       # ${ENV} secret resolution and redaction
   policies/      # risk policy and approval decisions
   storage/       # run result, events, evidence-index and history persistence
+  reporting/     # self-contained HTML report renderer
   events/        # TestEvent model, event bus, CDP inspector/collector session
   network/       # network request/response/failure collector
   console/       # console message / uncaught exception collector
@@ -155,6 +157,10 @@ npm run cli -- run examples/p1-smoke/case.json \
   --evidence-dir artifacts/p1-smoke-cli \
   --results-dir artifacts/runs
 
+# Render a self-contained HTML report from a persisted run directory or result.json
+npm run cli -- report artifacts/runs/autoqa/<run-id>
+npm run cli -- report artifacts/runs/autoqa/<run-id>/result.json --out artifacts/reports/<run-id>.html
+
 # Caution/destructive cases require explicit opt-in plus an approval id
 npm run cli -- run cases/cleanup.json \
   --base-url https://staging.example \
@@ -238,9 +244,21 @@ Safety filters skip non-HTTP links, asset/download extensions, and destructive/l
 ## Event monitoring and failure diagnosis (P4)
 
 - **Event model**: `TestEvent` (`src/events/types.ts`) covers `network.request`, `network.response`, `network.failed`, `console.log/info/warning/error` and `page.error`, with `runId`, `caseId`, step scope, timestamp, URL/method/status/message and optional evidence links.
-- **Inspector**: `InspectorSession` drains page CDP buffers before each step starts (leftover events stay unassigned) and after it finishes with the step's time window; events whose own timestamp falls outside the window keep `stepId` unset, so a late async error from an earlier step is never mislabelled as the current step. Raw CDP events are normalized through `NetworkCollector` / `ConsoleCollector`, redacted and pushed onto the `EventBus`. Monitoring is enabled by default and can be disabled with `monitor: false` / `--no-monitor`. Pending requests are keyed by `pageLabel + requestId` so identical CDP request ids on different pages never mix URLs, methods or timings, and `network.failed` events use the original CDP wall-clock time (request `wallTime` + duration) when available.
-- **Failure diagnosis**: non-passed results get a deterministic `diagnosis` (`category`, `summary`, `failedStepId`, `primaryEventId`, `relatedEventIds`, `secondaryEventIds`, `secondaryIssues`, `indicators`, `confidence`) from `src/judgment/`. Events are correlated with the failed step id, the active page label and the failed step's time window; events from other steps/pages are demoted to secondary issues instead of overriding a direct locator/timeout failure. Categories include policy/secret/cancellation blocks, browser `page.error`, `network_failure`, `http_error`, `console_error`, `timeout`, `locator_failure`, `assertion_failure` and `step_failure`; explicit request cancellations are ignored as network failures.
+- **Inspector**: `InspectorSession` drains page CDP buffers before each step starts (leftover events stay unassigned) and after it finishes with the step's time window; events are labelled with that `stepId` only when their own timestamp is `>= startedAt` and `<= finishedAt + 250ms` (trailing tolerance only, no lookback before the step starts), so a late async error from an earlier step is never mislabelled as the current step even when steps run within 500ms of each other. Raw CDP events are normalized through `NetworkCollector` / `ConsoleCollector`, redacted and pushed onto the `EventBus`. Monitoring is enabled by default and can be disabled with `monitor: false` / `--no-monitor`. Pending requests are keyed by `pageLabel + requestId` so identical CDP request ids on different pages never mix URLs, methods or timings, and `network.failed` events use the original CDP wall-clock time (request `wallTime` + duration) when available.
+- **Failure diagnosis**: non-passed results get a deterministic `diagnosis` (`category`, `summary`, `failedStepId`, `primaryEventId`, `relatedEventIds`, `secondaryEventIds`, `secondaryIssues`, `indicators`, `confidence`) from `src/judgment/`. Events are correlated with the failed step id, the active page label and the failed step's time window (strict start boundary, no lookback); events from other steps/pages are demoted to secondary issues instead of overriding a direct locator/timeout failure. Categories include policy/secret/cancellation blocks, browser `page.error`, `network_failure`, `http_error`, `console_error`, `timeout`, `locator_failure`, `assertion_failure` and `step_failure`; explicit request cancellations are ignored as network failures.
 - **Persistence**: collected events are written to `events.json` next to `result.json`; summary counts (`eventCount`, `networkErrorCount`, `consoleErrorCount`, `pageErrorCount`, `diagnosisCategory`) are stored in `summary` and `history.jsonl`.
+
+## HTML test report (P4.1)
+
+`autoqa report <run-dir|result.json> [--out <file>] [--events <file>]` renders one self-contained HTML file (`renderHtmlReport()` in `src/reporting/html-report.ts`) with inline CSS and no external dependencies:
+
+- Header metadata: case id/version, run id, batch id, status, project/environment/priority/tags, risk decision, timestamps and duration.
+- Summary cards: steps passed/total, assertions passed/total, event counts (network failures, HTTP errors, console errors, page errors) and evidence count.
+- Diagnosis panel: category, confidence, summary, failed step, primary event, related/secondary event ids and secondary issues (or a pass callout when the case passed).
+- Tables for steps (status, page label, duration, attempts, message), assertions (type, status, message, expected/target) and evidence.
+- Evidence gallery with screenshots embedded via relative paths from the report directory (remaining valid when the run directory is archived) and links for snapshots.
+- Network/console section: type counts, significant events table (`network.failed`, HTTP 4xx/5xx, `console.error`/`warning`, `page.error`) and a collapsible full event table.
+- All dynamic content is HTML-escaped; default output is `<run-dir>/report.html`; `events.json` is merged automatically when `result.json` has no embedded events.
 
 See [docs/test-case-dsl.md](docs/test-case-dsl.md) for the full DSL v0.3 reference.
 
@@ -260,8 +278,10 @@ See [docs/test-case-dsl.md](docs/test-case-dsl.md) for the full DSL v0.3 referen
 - [x] P3.1 execution hardening (idempotent retry policy, screenshot masking, CLI preflight, two-level cancellation, run metadata/history)
 - [x] P3.2 diagnosis correlation (multi-page request ID isolation, step/page/time-window event association, diagnosis confidence and secondary issues)
 - [x] P3.2.1 event attribution (pre-step drain, step-window stepId gating, CDP wall-clock timestamps for network failures)
+- [x] P3.2.2 attribution boundary (strict step start boundary with no lookback, adjacent-step boundary test)
 - [x] P4 Network/Console Inspector, normalized TestEvent model and deterministic failure diagnosis
-- [ ] HTML report and coverage-gap engine
+- [x] P4.1 HTML test report (`autoqa report`, steps/assertions/evidence/events/diagnosis)
+- [ ] P4.2 Coverage-gap analysis (feature map vs executed coverage)
 - [ ] Agent orchestration
 
 ## Safety and correctness

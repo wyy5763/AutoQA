@@ -345,6 +345,7 @@ test("console collector maps console levels and uncaught exceptions", () => {
 
 test("inspector attributes events to a step only inside the step window", async () => {
   const insideTimestamp = Date.parse("2026-01-02T03:04:10.500Z");
+  const nearBoundaryTimestamp = Date.parse("2026-01-02T03:04:09.500Z");
   const leftoverTimestamp = Date.parse("2026-01-02T03:03:00.000Z");
   let reads = 0;
   const page: EgoPageAdapter = {
@@ -375,6 +376,16 @@ test("inspector attributes events to a step only inside the step window", async 
         {
           method: "Runtime.exceptionThrown",
           params: {
+            timestamp: nearBoundaryTimestamp,
+            exceptionDetails: {
+              text: "Uncaught",
+              exception: { type: "object", subtype: "error", description: "Error: 500ms before step" }
+            }
+          }
+        },
+        {
+          method: "Runtime.exceptionThrown",
+          params: {
             timestamp: leftoverTimestamp,
             exceptionDetails: {
               text: "Uncaught",
@@ -396,11 +407,13 @@ test("inspector attributes events to a step only inside the step window", async 
     startedAt: new Date("2026-01-02T03:04:10.000Z"),
     finishedAt: new Date("2026-01-02T03:04:11.000Z")
   });
-  assert.equal(fresh.length, 2);
+  assert.equal(fresh.length, 3);
   assert.equal(fresh[0]?.stepId, "S2");
   assert.match(fresh[0]?.message ?? "", /inside step/);
-  assert.equal(fresh[1]?.stepId, undefined);
-  assert.match(fresh[1]?.message ?? "", /leftover from S1/);
+  assert.equal(fresh[1]?.stepId, undefined, "events before the step start must not be attributed");
+  assert.match(fresh[1]?.message ?? "", /500ms before step/);
+  assert.equal(fresh[2]?.stepId, undefined);
+  assert.match(fresh[2]?.message ?? "", /leftover from S1/);
 });
 
 test("inspector drains page events once, normalizes and redacts them", async () => {

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { runCase, createBlockedResult, evaluateCasePreconditions, type CasePreflightOptions } from "../core/runner.js";
@@ -11,6 +11,7 @@ import { inspectEgoRuntime } from "../ego/runtime-info.js";
 import { exploreSite } from "../explorer/explorer.js";
 import type { ExploreOptions, ExploreResult } from "../explorer/types.js";
 import { createRunId, FileResultStore, type SavedRun } from "../storage/run-store.js";
+import { renderHtmlReport } from "../reporting/html-report.js";
 
 const USAGE = `AutoQA 2.0 CLI
 
@@ -18,6 +19,7 @@ Usage:
   autoqa doctor
   autoqa validate <case.json> [--json]
   autoqa run <case.json> [options]
+  autoqa report <run-dir|result.json> [options]
   autoqa explore <start-url> [options]
   autoqa --help
 
@@ -25,6 +27,7 @@ Commands:
   doctor    Inspect the installed Ego Lite runtime and API guide version
   validate  Validate a test case JSON file against Test DSL v0.3
   run       Execute a JSON test case against the real Ego browser
+  report    Render a self-contained HTML report from a persisted run
   explore   Explore a real site into a persisted feature map
 
 Run options:
@@ -40,6 +43,10 @@ Run options:
   --approved-by <name>     Optional approver recorded with the approval id
   --no-monitor             Disable CDP network/console event monitoring
   --json                   Print the full test result JSON
+
+Report options:
+  --out <file>             HTML report output path (default report.html in the run directory)
+  --events <file>          Events JSON path when result.json has no embedded events
 
 Explore options:
   --project <name>         Project label stored in the feature map
@@ -72,6 +79,9 @@ async function main(argv: string[]): Promise<void> {
       return;
     case "run":
       await runCommand(rest);
+      return;
+    case "report":
+      await reportCommand(rest);
       return;
     case "explore":
       await exploreCommand(rest);
@@ -317,6 +327,77 @@ async function exploreCommand(args: string[]): Promise<void> {
     }
   } finally {
     await runtime.close();
+  }
+}
+
+async function reportCommand(args: string[]): Promise<void> {
+  const parsed = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      out: { type: "string" },
+      events: { type: "string" },
+      help: { type: "boolean", short: "h" }
+    }
+  });
+  if (parsed.values.help) {
+    console.log(USAGE);
+    return;
+  }
+  const input = parsed.positionals[0];
+  if (!input) throw new Error("report requires a run directory or result.json path");
+  const resolvedInput = path.resolve(process.cwd(), input);
+  const inputStat = await stat(resolvedInput);
+  const runDir = inputStat.isDirectory() ? resolvedInput : path.dirname(resolvedInput);
+  const resultPath = inputStat.isDirectory()
+    ? path.join(resolvedInput, "result.json")
+    : resolvedInput;
+
+  const raw: unknown = JSON.parse(await readFile(resultPath, "utf8"));
+  let result: TestResult;
+  let batchId: string | undefined;
+  if (raw && typeof raw === "object" && "result" in raw) {
+    const persisted = raw as { result: TestResult; batchId?: string };
+    result = persisted.result;
+    if (persisted.batchId !== undefined) batchId = persisted.batchId;
+  } else {
+    result = raw as TestResult;
+  }
+
+  if (!Array.isArray(result.events) || result.events.length === 0) {
+    const eventsPath = parsed.values.events !== undefined
+      ? path.resolve(process.cwd(), parsed.values.events)
+      : path.join(runDir, "events.json");
+    try {
+      const eventsRaw: unknown = JSON.parse(await readFile(eventsPath, "utf8"));
+      const list = Array.isArray(eventsRaw)
+        ? eventsRaw
+        : eventsRaw && typeof eventsRaw === "object" && Array.isArray((eventsRaw as { events?: unknown }).events)
+          ? (eventsRaw as { events: unknown[] }).events
+          : undefined;
+      if (list !== undefined) {
+        result = { ...result, events: list as NonNullable<TestResult["events"]> };
+      }
+    } catch {
+      // events.json is optional; the report still renders without events.
+    }
+  }
+
+  const outPath = parsed.values.out !== undefined
+    ? path.resolve(process.cwd(), parsed.values.out)
+    : path.join(runDir, "report.html");
+  await mkdir(path.dirname(outPath), { recursive: true });
+  const reportOptions: { outputDir: string; batchId?: string } = {
+    outputDir: path.dirname(outPath)
+  };
+  if (batchId !== undefined) reportOptions.batchId = batchId;
+  const html = renderHtmlReport(result, reportOptions);
+  await writeFile(outPath, html, "utf8");
+  console.log(`Report: ${outPath}`);
+  console.log(`Case: ${result.caseId} ${result.title}`);
+  console.log(`Status: ${result.status}`);
+  if (result.diagnosis) {
+    console.log(`Diagnosis: [${result.diagnosis.category}] ${result.diagnosis.summary}`);
   }
 }
 

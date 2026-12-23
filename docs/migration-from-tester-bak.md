@@ -13,7 +13,7 @@ This document records the first-pass migration boundary based on the accessible 
 | `tools/coverage-gap.js` | `src/coverage/` (planned) | Reuse requirements/page/case mapping and gap calculations |
 | `tools/supplement-cases.js` | `src/coverage/` (planned) | Keep dry-run default and explicit apply gate |
 | `jev/` | `src/judgment/` (planned) | Wrap failure triage, evidence admission, and priority suggestions behind provider interface |
-| `reporters/` | `src/reporting/` (planned) | Reuse report data model and HTML presentation, not Playwright reporter lifecycle |
+| `reporters/` | `src/reporting/` | Self-contained HTML report renderer (`renderHtmlReport`, `autoqa report`); richer reporters planned |
 | `.cursor/skills/` | `agents/skills/` (planned) | Convert workflow rules into tool-independent agent instructions |
 
 ## Risks identified in the current scripts
@@ -33,4 +33,5 @@ This document records the first-pass migration boundary based on the accessible 
 4. ~~Port baseline schema and menu expansion into Intelligent Explorer.~~ (done: `src/explorer/`, `autoqa explore`, `smoke:p2`)
 5. ~~Build the execution engine and safety foundations.~~ (done: strict DSL v0.3 schema, secrets resolver/redaction, risk policy, P3 actions, retries/cancellation, result store, CLI `validate`/policy flags, `smoke:p3`)
 6. ~~Add normalized network events and extend evidence capture.~~ (done: `src/events/`, `src/network/`, `src/console/`, `src/judgment/`, masked screenshots, `events.json` + `history.jsonl`, `examples/p4-smoke.ts` / `smoke:p4`)
-7. Port coverage-gap and supplemental-case generation.
+7. ~~Report layout and artifact conventions.~~ (done: `src/reporting/html-report.ts`, `autoqa report`, `tests/html-report.test.ts`)
+8. Port coverage-gap and supplemental-case generation.

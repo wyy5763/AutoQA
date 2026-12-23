@@ -196,7 +196,8 @@ test("preflight checks risk and secrets without a runtime and builds blocked res
 });
 
 test("runner collects redacted browser events per step and diagnoses failed assertions", async () => {
-  const baseWallTime = Date.now() / 1000;
+  const fixedNow = () => new Date("2026-01-02T03:04:10.000Z");
+  const baseWallTime = fixedNow().getTime() / 1000;
   let drainCalls = 0;
   const page = createPage({
     async getText() {
@@ -248,6 +249,7 @@ test("runner collects redacted browser events per step and diagnoses failed asse
     runtime,
     runId: "run-events-1",
     env: { QA_PASSWORD: "s3cr3t-value" },
+    now: fixedNow,
     onEvent: (event) => runnerEvents.push({ type: event.type, detail: event.detail })
   });
   assert.equal(result.status, "failed");
@@ -366,4 +368,66 @@ test("late-arriving async error from S1 is not attributed to S2 or its diagnosis
   assert.deepEqual(result.diagnosis?.relatedEventIds, []);
   assert.deepEqual(result.diagnosis?.secondaryEventIds, [pageError.id]);
   assert.ok((result.diagnosis?.secondaryIssues ?? []).some((issue) => /async from S1/.test(issue)));
+});
+
+test("S1 async error 500ms before S2 starts is not attributed to S2", async () => {
+  let current = new Date("2026-01-02T03:04:04.000Z");
+  const clock = () => current;
+  let drainCalls = 0;
+  const page = createPage({
+    async goto() {
+      // S1 finishes at 03:04:05.500.
+      current = new Date("2026-01-02T03:04:05.500Z");
+    },
+    async click() {
+      throw new Error("locator not found: css=#gone");
+    },
+    async startMonitoring() {},
+    async events() {
+      drainCalls += 1;
+      // Call #3 is the pre-S2 drain: advance the clock so S2 starts 500ms
+      // after S1 finished, inside the old 1s lookback tolerance.
+      if (drainCalls === 3) {
+        current = new Date("2026-01-02T03:04:06.000Z");
+        return [];
+      }
+      // The S1 exception is only readable in the post-S2 drain, stamped at
+      // 03:04:05.500 (during S1, 500ms before S2 started).
+      if (drainCalls === 4) {
+        return [
+          {
+            method: "Runtime.exceptionThrown",
+            params: {
+              timestamp: Date.parse("2026-01-02T03:04:05.500Z"),
+              exceptionDetails: {
+                text: "Uncaught",
+                url: "http://fixture/dashboard.html",
+                exception: { type: "object", subtype: "error", description: "Error: S1 near-boundary" }
+              }
+            }
+          }
+        ];
+      }
+      return [];
+    }
+  });
+  const { runtime } = createRuntime(page);
+  const testCase: TestCase = {
+    ...baseCase,
+    steps: [
+      { id: "S1", action: "goto", value: "/" },
+      { id: "S2", action: "click", target: "css=#gone" }
+    ],
+    assertions: [{ type: "text", expected: "dashboard" }]
+  };
+  const result = await runCase(testCase, { runtime, now: clock });
+  assert.equal(result.status, "failed");
+  const pageError = result.events?.find((event) => event.type === "page.error");
+  assert.ok(pageError, "expected near-boundary page.error to be collected");
+  assert.equal(pageError.stepId, undefined, "500ms lookback must not attribute S1 error to S2");
+  assert.equal(result.diagnosis?.category, "locator_failure");
+  assert.equal(result.diagnosis?.confidence, "high");
+  assert.deepEqual(result.diagnosis?.relatedEventIds, []);
+  assert.deepEqual(result.diagnosis?.secondaryEventIds, [pageError.id]);
+  assert.ok((result.diagnosis?.secondaryIssues ?? []).some((issue) => /S1 near-boundary/.test(issue)));
 });

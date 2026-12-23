@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -138,8 +138,7 @@ test("CLI blocks missing secrets before launching the Ego runtime", async () => 
   }
 });
 
-test("CLI validate rejects non-idempotent retries and accepts valid cases", async () => {
-  const workDir = await mkdtemp(path.join(os.tmpdir(), "autoqa-cli-validate-"));
+test("CLI validate rejects non-idempotent retries and accepts valid cases", async () => {  const workDir = await mkdtemp(path.join(os.tmpdir(), "autoqa-cli-validate-"));
   try {
     const invalidPath = path.join(workDir, "retry-click.json");
     await writeFile(
@@ -173,6 +172,103 @@ test("CLI validate rejects non-idempotent retries and accepts valid cases", asyn
     const parsedValid = JSON.parse(valid.stdout) as { valid: boolean; id: string };
     assert.equal(parsedValid.valid, true);
     assert.equal(parsedValid.id, "P1-SMOKE-001");
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
+  }
+});
+
+test("CLI report renders an HTML report from a persisted run and events.json", async () => {
+  const workDir = await mkdtemp(path.join(os.tmpdir(), "autoqa-cli-report-"));
+  try {
+    const runDir = path.join(workDir, "run-report-1");
+    await mkdir(runDir, { recursive: true });
+    const result = {
+      runId: "run-report-1",
+      caseId: "CLI-REPORT",
+      title: "报告生成测试",
+      project: "cli-demo",
+      environment: "test",
+      status: "failed",
+      startedAt: "2026-01-02T03:04:00.000Z",
+      finishedAt: "2026-01-02T03:04:01.000Z",
+      durationMs: 1000,
+      steps: [
+        {
+          stepId: "S1",
+          status: "failed",
+          startedAt: "2026-01-02T03:04:00.000Z",
+          finishedAt: "2026-01-02T03:04:01.000Z",
+          durationMs: 1000,
+          pageLabel: "p1",
+          message: "boom"
+        }
+      ],
+      assertions: [],
+      evidence: [],
+      diagnosis: {
+        category: "page_error",
+        summary: "JavaScript page error: boom",
+        failedStepId: "S1",
+        primaryEventId: "evt-1",
+        relatedEventIds: ["evt-1"],
+        indicators: ["page_error"],
+        confidence: "high"
+      }
+    };
+    await writeFile(
+      path.join(runDir, "result.json"),
+      JSON.stringify({
+        schemaVersion: "autoqa.run.v1",
+        runId: "run-report-1",
+        batchId: "batch-R",
+        savedAt: "2026-01-02T03:04:02.000Z",
+        summary: { runId: "run-report-1", status: "failed" },
+        result
+      }),
+      "utf8"
+    );
+    await writeFile(
+      path.join(runDir, "events.json"),
+      JSON.stringify({
+        schemaVersion: "autoqa.run.v1",
+        runId: "run-report-1",
+        caseId: "CLI-REPORT",
+        savedAt: "2026-01-02T03:04:02.000Z",
+        events: [
+          {
+            id: "evt-1",
+            runId: "run-report-1",
+            caseId: "CLI-REPORT",
+            stepId: "S1",
+            type: "page.error",
+            timestamp: "2026-01-02T03:04:00.500Z",
+            message: "Error: boom",
+            metadata: { pageLabel: "p1" }
+          }
+        ]
+      }),
+      "utf8"
+    );
+
+    const generated = await runCli(["report", runDir], baseEnv());
+    assert.equal(generated.code, 0, generated.stderr);
+    assert.match(generated.stdout, /Report: .*report\.html/);
+    assert.match(generated.stdout, /Case: CLI-REPORT/);
+    assert.match(generated.stdout, /Status: failed/);
+    assert.match(generated.stdout, /Diagnosis: \[page_error\]/);
+
+    const html = await readFile(path.join(runDir, "report.html"), "utf8");
+    assert.ok(html.includes("CLI-REPORT"));
+    assert.ok(html.includes("batch-R"));
+    assert.ok(html.includes("失败诊断"));
+    assert.ok(html.includes("page_error"));
+    assert.ok(html.includes("evt-1"));
+    assert.ok(html.includes("Error: boom"));
+
+    const customOut = path.join(workDir, "custom", "index.html");
+    const custom = await runCli(["report", path.join(runDir, "result.json"), "--out", customOut], baseEnv());
+    assert.equal(custom.code, 0, custom.stderr);
+    assert.ok((await readFile(customOut, "utf8")).includes("CLI-REPORT"));
   } finally {
     await rm(workDir, { recursive: true, force: true });
   }

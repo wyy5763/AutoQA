@@ -20,21 +20,22 @@ export interface InspectorSessionOptions {
 export interface EventCollectionWindow {
   startedAt: Date;
   finishedAt: Date;
-  /** Clock-skew tolerance around the step window. Default: 1000ms. */
+  /** Trailing tolerance after the step end for late-stamped in-step events. Default: 250ms. */
   toleranceMs?: number;
 }
 
-/** Tolerance around a step window when attributing events to that step. */
-export const DEFAULT_STEP_ATTRIBUTION_TOLERANCE_MS = 1_000;
+/**
+ * Trailing tolerance after a step finishes. There is deliberately no lookback
+ * before `startedAt`: events stamped before the step began must stay
+ * unassigned even when the next step starts within a second.
+ */
+export const DEFAULT_STEP_ATTRIBUTION_TOLERANCE_MS = 250;
 
 function isWithinStepWindow(timestamp: string, window: EventCollectionWindow): boolean {
   const at = Date.parse(timestamp);
   if (!Number.isFinite(at)) return false;
-  const tolerance = window.toleranceMs ?? DEFAULT_STEP_ATTRIBUTION_TOLERANCE_MS;
-  return (
-    at >= window.startedAt.getTime() - tolerance &&
-    at <= window.finishedAt.getTime() + tolerance
-  );
+  const trailing = Math.max(0, window.toleranceMs ?? DEFAULT_STEP_ATTRIBUTION_TOLERANCE_MS);
+  return at >= window.startedAt.getTime() && at <= window.finishedAt.getTime() + trailing;
 }
 
 /**

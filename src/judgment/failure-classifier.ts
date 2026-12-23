@@ -63,7 +63,7 @@ interface EventIssue {
   summary: string;
 }
 
-/** Extra tolerance around the failed step window for buffered CDP timestamps. */
+/** Trailing tolerance around the failed step end for buffered CDP timestamps. */
 const EVENT_WINDOW_TOLERANCE_MS = 1_000;
 
 function truncate(value: string | undefined, limit = 240): string {
@@ -84,12 +84,14 @@ function eventPageLabel(event: TestEvent): string | undefined {
   return typeof label === "string" && label.length > 0 ? label : undefined;
 }
 
-function isWithinWindow(event: TestEvent, window: FailureWindow, toleranceMs: number): boolean {
+function isWithinWindow(event: TestEvent, window: FailureWindow, trailingToleranceMs: number): boolean {
   const timestamp = Date.parse(event.timestamp);
   const start = Date.parse(window.startedAt);
   const end = Date.parse(window.finishedAt);
   if (!Number.isFinite(timestamp) || !Number.isFinite(start) || !Number.isFinite(end)) return true;
-  return timestamp >= start - toleranceMs && timestamp <= end + toleranceMs;
+  // No lookback before the failed step started: an earlier step's event must
+  // not be pulled into the failure window just because the steps are close.
+  return timestamp >= start && timestamp <= end + trailingToleranceMs;
 }
 
 function collectFindings(events: TestEvent[]): EventFindings {
