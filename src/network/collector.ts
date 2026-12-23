@@ -29,6 +29,16 @@ function asNumber(value: unknown): number | undefined {
 }
 
 /**
+ * CDP requestIds are only unique within one Page/session, so pending requests
+ * are keyed by page label plus requestId. Otherwise interleaved requests on
+ * multiple pages (for example p1 and p2 both using requestId "1") would be
+ * matched to the wrong URL, method or timing.
+ */
+function pendingKey(context: EventContext, requestId: string): string {
+  return `${context.pageLabel ?? ""}:${requestId}`;
+}
+
+/**
  * Normalizes raw CDP Network events (from Ego `page.events()`) into TestEvents.
  * Verified against Ego 0.6.5.39: requestWillBeSent, responseReceived,
  * loadingFailed and loadingFinished are buffered per Page.
@@ -52,7 +62,7 @@ export class NetworkCollector {
         return this.onFailed(params, context);
       case "Network.loadingFinished": {
         const requestId = asString(params.requestId);
-        if (requestId) this.pending.delete(requestId);
+        if (requestId) this.pending.delete(pendingKey(context, requestId));
         return [];
       }
       default:
@@ -77,7 +87,7 @@ export class NetworkCollector {
       if (resourceType !== undefined) pending.resourceType = resourceType;
       if (monotonicStart !== undefined) pending.monotonicStart = monotonicStart;
       if (wallTimeMs !== undefined) pending.wallTimeMs = wallTimeMs;
-      this.pending.set(requestId, pending);
+      this.pending.set(pendingKey(context, requestId), pending);
     }
     const metadata: Record<string, unknown> = {};
     if (requestId) metadata.requestId = requestId;
@@ -97,7 +107,7 @@ export class NetworkCollector {
 
   private onResponse(params: Record<string, unknown>, context: EventContext): TestEvent[] {
     const requestId = asString(params.requestId);
-    const pending = requestId ? this.pending.get(requestId) : undefined;
+    const pending = requestId ? this.pending.get(pendingKey(context, requestId)) : undefined;
     const response = asRecord(params.response);
     const url = asString(response?.url) ?? pending?.url;
     if (!url) return [];
@@ -128,7 +138,7 @@ export class NetworkCollector {
 
   private onFailed(params: Record<string, unknown>, context: EventContext): TestEvent[] {
     const requestId = asString(params.requestId);
-    const pending = requestId ? this.pending.get(requestId) : undefined;
+    const pending = requestId ? this.pending.get(pendingKey(context, requestId)) : undefined;
     const url = pending?.url;
     const method = pending?.method ?? "GET";
     const resourceType = asString(params.type) ?? pending?.resourceType;
@@ -138,7 +148,7 @@ export class NetworkCollector {
     if (requestId) metadata.requestId = requestId;
     if (context.pageLabel) metadata.pageLabel = context.pageLabel;
     if (params.canceled === true) metadata.canceled = true;
-    if (requestId) this.pending.delete(requestId);
+    if (requestId) this.pending.delete(pendingKey(context, requestId));
     return [
       createTestEvent(this.clock.nextId(), context, "network.failed", {
         timestamp: this.now().toISOString(),

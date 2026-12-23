@@ -266,3 +266,51 @@ test("runner collects redacted browser events per step and diagnoses failed asse
   assert.ok((result.diagnosis?.relatedEventIds.length ?? 0) >= 2);
   assert.ok(runnerEvents.some((event) => event.type === "test:event"));
 });
+
+test("runner records step page labels and keeps unrelated step errors secondary", async () => {
+  let drainCount = 0;
+  const page = createPage({
+    async click() {
+      throw new Error("element not found: css=#missing");
+    },
+    async startMonitoring() {},
+    async events() {
+      drainCount += 1;
+      if (drainCount !== 1) return [];
+      return [
+        {
+          method: "Runtime.exceptionThrown",
+          params: {
+            timestamp: 1797993181208.435,
+            exceptionDetails: {
+              exceptionId: 1,
+              text: "Uncaught",
+              url: "http://fixture/dashboard.html",
+              exception: { type: "object", subtype: "error", description: "Error: earlier noise" }
+            }
+          }
+        }
+      ];
+    }
+  });
+  const { runtime } = createRuntime(page);
+  const testCase: TestCase = {
+    ...baseCase,
+    steps: [
+      { id: "S1", action: "goto", value: "/" },
+      { id: "S2", action: "click", target: "css=#missing" }
+    ],
+    assertions: [{ type: "text", expected: "dashboard" }]
+  };
+  const result = await runCase(testCase, { runtime });
+  assert.equal(result.status, "failed");
+  assert.equal(result.steps[0]?.pageLabel, "p1");
+  assert.equal(result.steps[1]?.pageLabel, "p1");
+  assert.equal(result.diagnosis?.category, "locator_failure");
+  assert.equal(result.diagnosis?.confidence, "high");
+  assert.deepEqual(result.diagnosis?.relatedEventIds, []);
+  const pageError = result.events?.find((event) => event.type === "page.error");
+  assert.ok(pageError, "expected page.error event");
+  assert.deepEqual(result.diagnosis?.secondaryEventIds, [pageError.id]);
+  assert.ok((result.diagnosis?.secondaryIssues ?? []).some((issue) => /earlier noise/.test(issue)));
+});

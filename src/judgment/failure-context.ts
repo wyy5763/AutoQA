@@ -9,6 +9,8 @@ export interface FailureContextInput {
   assertions: AssertionResult[];
   events: TestEvent[];
   riskDecision?: RiskDecision;
+  /** Page active when assertions were evaluated (used for assertion failures). */
+  pageLabel?: string;
 }
 
 /** Collects run signals and produces the deterministic failure diagnosis. */
@@ -27,6 +29,16 @@ export function buildFailureContext(input: FailureContextInput): FailureDiagnosi
   if (failedStep) {
     signals.failedStepId = failedStep.stepId;
     if (failedStep.message !== undefined) signals.failedStepMessage = failedStep.message;
+    signals.failedWindow = {
+      startedAt: failedStep.startedAt,
+      finishedAt: failedStep.finishedAt
+    };
+    if (failedStep.pageLabel !== undefined) {
+      signals.failedPageLabel = failedStep.pageLabel;
+    }
+  }
+  if (signals.failedPageLabel === undefined && input.pageLabel !== undefined) {
+    signals.failedPageLabel = input.pageLabel;
   }
   if (failedAssertions.length > 0) {
     signals.failedAssertionMessages = failedAssertions.map(

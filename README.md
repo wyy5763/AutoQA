@@ -2,7 +2,7 @@
 
 AI-driven Web testing agent built around **Ego as the primary browser execution engine**.
 
-> Status: P1 (live Ego integration), P2 (Intelligent Explorer), P3 + P3.1 (execution engine, safety foundations, execution hardening) and P4 (network/console event capture + failure diagnosis) are working. AutoQA can validate strict Test DSL v0.3 cases, apply risk policy and secret redaction, drive a real Ego browser through expanded actions, mask sensitive fields in screenshot evidence, read semantic snapshots, capture network/console events over CDP, diagnose failures deterministically, explore a multi-page site into a persisted feature map, and persist run results, events and append-only history.
+> Status: P1 (live Ego integration), P2 (Intelligent Explorer), P3 + P3.1/P3.2 (execution engine, safety foundations, execution hardening, diagnosis correlation) and P4 (network/console event capture + failure diagnosis) are working. AutoQA can validate strict Test DSL v0.3 cases, apply risk policy and secret redaction, drive a real Ego browser through expanded actions, mask sensitive fields in screenshot evidence, read semantic snapshots, capture network/console events over CDP, diagnose failures deterministically, explore a multi-page site into a persisted feature map, and persist run results, events and append-only history.
 
 ## Product principles
 
@@ -238,8 +238,8 @@ Safety filters skip non-HTTP links, asset/download extensions, and destructive/l
 ## Event monitoring and failure diagnosis (P4)
 
 - **Event model**: `TestEvent` (`src/events/types.ts`) covers `network.request`, `network.response`, `network.failed`, `console.log/info/warning/error` and `page.error`, with `runId`, `caseId`, step scope, timestamp, URL/method/status/message and optional evidence links.
-- **Inspector**: `InspectorSession` reads the page's CDP event buffer via `page.events()` before each step boundary, normalizes raw CDP events through `NetworkCollector` / `ConsoleCollector`, redacts secrets and pushes them onto the `EventBus`. Monitoring is enabled by default and can be disabled with `monitor: false` / `--no-monitor`.
-- **Failure diagnosis**: non-passed results get a deterministic `diagnosis` (`category`, `summary`, `failedStepId`, `relatedEventIds`, `indicators`) from `src/judgment/`. Categories include policy/secret/cancellation blocks, browser `page.error`, `network_failure`, `http_error`, `console_error`, `timeout`, `locator_failure`, `assertion_failure` and `step_failure`; explicit request cancellations are ignored as network failures.
+- **Inspector**: `InspectorSession` reads the page's CDP event buffer via `page.events()` before each step boundary, normalizes raw CDP events through `NetworkCollector` / `ConsoleCollector`, redacts secrets and pushes them onto the `EventBus`. Monitoring is enabled by default and can be disabled with `monitor: false` / `--no-monitor`. Pending requests are keyed by `pageLabel + requestId` so identical CDP request ids on different pages never mix URLs, methods or timings.
+- **Failure diagnosis**: non-passed results get a deterministic `diagnosis` (`category`, `summary`, `failedStepId`, `primaryEventId`, `relatedEventIds`, `secondaryEventIds`, `secondaryIssues`, `indicators`, `confidence`) from `src/judgment/`. Events are correlated with the failed step id, the active page label and the failed step's time window; events from other steps/pages are demoted to secondary issues instead of overriding a direct locator/timeout failure. Categories include policy/secret/cancellation blocks, browser `page.error`, `network_failure`, `http_error`, `console_error`, `timeout`, `locator_failure`, `assertion_failure` and `step_failure`; explicit request cancellations are ignored as network failures.
 - **Persistence**: collected events are written to `events.json` next to `result.json`; summary counts (`eventCount`, `networkErrorCount`, `consoleErrorCount`, `pageErrorCount`, `diagnosisCategory`) are stored in `summary` and `history.jsonl`.
 
 See [docs/test-case-dsl.md](docs/test-case-dsl.md) for the full DSL v0.3 reference.
@@ -258,6 +258,7 @@ See [docs/test-case-dsl.md](docs/test-case-dsl.md) for the full DSL v0.3 referen
 - [x] Intelligent Explorer and feature-map persistence (P2)
 - [x] P3 execution engine and safety foundations (DSL v0.3 schema, secrets, risk policy, expanded actions, retries/cancellation, result store, CLI `validate`)
 - [x] P3.1 execution hardening (idempotent retry policy, screenshot masking, CLI preflight, two-level cancellation, run metadata/history)
+- [x] P3.2 diagnosis correlation (multi-page request ID isolation, step/page/time-window event association, diagnosis confidence and secondary issues)
 - [x] P4 Network/Console Inspector, normalized TestEvent model and deterministic failure diagnosis
 - [ ] HTML report and coverage-gap engine
 - [ ] Agent orchestration

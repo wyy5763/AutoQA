@@ -140,6 +140,134 @@ test("network collector normalizes request, response, failure and cancellation e
   assert.equal(canceled4.metadata?.canceled, true);
 });
 
+test("network collector isolates identical requestIds across pages", () => {
+  const collector = new NetworkCollector(makeClock());
+  const page1: EventContext = { runId: "run-1", caseId: "CASE-1", stepId: "S1", pageLabel: "p1" };
+  const page2: EventContext = { runId: "run-1", caseId: "CASE-1", stepId: "S2", pageLabel: "p2" };
+  const raw: Array<{ event: RawCdpEvent; context: EventContext }> = [
+    {
+      context: page1,
+      event: {
+        method: "Network.requestWillBeSent",
+        params: {
+          requestId: "1",
+          type: "Fetch",
+          timestamp: 10,
+          wallTime: 1700000000,
+          request: { url: "http://fixture/p1/slow", method: "GET" }
+        }
+      }
+    },
+    {
+      context: page2,
+      event: {
+        method: "Network.requestWillBeSent",
+        params: {
+          requestId: "1",
+          type: "XHR",
+          timestamp: 20,
+          wallTime: 1700000001,
+          request: { url: "http://fixture/p2/fast", method: "POST" }
+        }
+      }
+    },
+    {
+      context: page2,
+      event: {
+        method: "Network.responseReceived",
+        params: {
+          requestId: "1",
+          type: "XHR",
+          timestamp: 20.12,
+          response: { url: "http://fixture/p2/fast", status: 201 }
+        }
+      }
+    },
+    {
+      context: page1,
+      event: {
+        method: "Network.responseReceived",
+        params: {
+          requestId: "1",
+          type: "Fetch",
+          timestamp: 10.05,
+          response: { url: "http://fixture/p1/slow", status: 200 }
+        }
+      }
+    },
+    {
+      context: page1,
+      event: {
+        method: "Network.requestWillBeSent",
+        params: {
+          requestId: "2",
+          type: "Fetch",
+          timestamp: 30,
+          wallTime: 1700000002,
+          request: { url: "http://fixture/p1/kept", method: "GET" }
+        }
+      }
+    },
+    {
+      context: page2,
+      event: {
+        method: "Network.requestWillBeSent",
+        params: {
+          requestId: "2",
+          type: "Fetch",
+          timestamp: 30,
+          wallTime: 1700000002,
+          request: { url: "http://fixture/p2/refused", method: "GET" }
+        }
+      }
+    },
+    {
+      context: page2,
+      event: {
+        method: "Network.loadingFailed",
+        params: { requestId: "2", type: "Fetch", timestamp: 30.1, errorText: "net::ERR_CONNECTION_REFUSED" }
+      }
+    },
+    {
+      context: page1,
+      event: {
+        method: "Network.responseReceived",
+        params: { requestId: "2", type: "Fetch", timestamp: 30.2, response: { url: "http://fixture/p1/kept", status: 200 } }
+      }
+    }
+  ];
+
+  const events = raw.flatMap(({ event, context: eventContext }) => collector.handle(event, eventContext));
+  const responseEvents = events.filter((event) => event.type === "network.response");
+  const p2Response = responseEvents.find((event) => event.metadata?.pageLabel === "p2");
+  const p1Response = responseEvents.find(
+    (event) => event.metadata?.pageLabel === "p1" && event.url === "http://fixture/p2/fast"
+  );
+  assert.equal(p1Response, undefined, "p2 response must not leak into p1");
+
+  assert.equal(responseEvents.length, 3);
+  const p1Slow = responseEvents.find((event) => event.url === "http://fixture/p1/slow");
+  assert.equal(p1Slow?.status, 200);
+  assert.equal(p1Slow?.method, "GET");
+  assert.equal(p1Slow?.durationMs, 50);
+  assert.equal(p1Slow?.metadata?.pageLabel, "p1");
+
+  assert.equal(p2Response?.url, "http://fixture/p2/fast");
+  assert.equal(p2Response?.status, 201);
+  assert.equal(p2Response?.method, "POST");
+  assert.equal(p2Response?.durationMs, 120);
+
+  const failed = events.find((event) => event.type === "network.failed");
+  assert.equal(failed?.url, "http://fixture/p2/refused");
+  assert.equal(failed?.message, "net::ERR_CONNECTION_REFUSED");
+  assert.equal(failed?.metadata?.pageLabel, "p2");
+
+  const p1Kept = responseEvents.find((event) => event.url === "http://fixture/p1/kept");
+  assert.equal(p1Kept?.status, 200);
+  assert.equal(p1Kept?.method, "GET");
+  assert.equal(p1Kept?.metadata?.pageLabel, "p1");
+});
+
 test("console collector maps console levels and uncaught exceptions", () => {
   const collector = new ConsoleCollector(makeClock());
   const raw: RawCdpEvent[] = [

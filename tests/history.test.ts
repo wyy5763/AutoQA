@@ -83,7 +83,8 @@ function richResult(runId: string): TestResult {
       category: "http_error",
       summary: "HTTP 500 response from GET http://fixture/api/fail",
       relatedEventIds: ["evt-1"],
-      indicators: ["http_error", "network_failure", "console_error", "page_error"]
+      indicators: ["http_error", "network_failure", "console_error", "page_error"],
+      confidence: "medium"
     },
     riskDecision: { risk: "safe", allowed: true, reason: "Safe risk is allowed by default" }
   };

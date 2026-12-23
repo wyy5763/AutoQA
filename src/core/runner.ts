@@ -158,6 +158,7 @@ export function createBlockedResult(
 interface StepContext {
   task: EgoTaskSpaceAdapter;
   page: EgoPageAdapter;
+  pageLabel: string;
   openedPages: EgoPageAdapter[];
   runtime: EgoRuntimeAdapter;
   hardCancelGraceMs: number;
@@ -253,6 +254,7 @@ export async function runCase(input: TestCase, options: RunnerOptions): Promise<
     context = {
       task,
       page: initialPage,
+      pageLabel: "p1",
       openedPages: [initialPage],
       runtime: options.runtime,
       hardCancelGraceMs,
@@ -308,6 +310,7 @@ export async function runCase(input: TestCase, options: RunnerOptions): Promise<
           startedAt: stepStart.toISOString(),
           finishedAt: finished.toISOString(),
           durationMs: finished.getTime() - stepStart.getTime(),
+          pageLabel: context.pageLabel,
           attempts
         });
         emit("step:passed", { stepId: step.id, attempts });
@@ -322,6 +325,7 @@ export async function runCase(input: TestCase, options: RunnerOptions): Promise<
           startedAt: stepStart.toISOString(),
           finishedAt: finished.toISOString(),
           durationMs: finished.getTime() - stepStart.getTime(),
+          pageLabel: context.pageLabel,
           attempts,
           message: redactMessage(lastCause)
         });
@@ -420,7 +424,8 @@ export async function runCase(input: TestCase, options: RunnerOptions): Promise<
     steps,
     assertions,
     events,
-    riskDecision
+    riskDecision,
+    ...(context?.pageLabel !== undefined ? { pageLabel: context.pageLabel } : {})
   });
   if (diagnosis) result.diagnosis = diagnosis;
   return result;
@@ -550,9 +555,13 @@ async function executeStep(ctx: StepContext, step: TestStep): Promise<void> {
     case "newPage": {
       if (!ctx.task.newPage) throw new Error(`Step ${step.id}: adapter does not support newPage`);
       const next = await ctx.task.newPage();
+      const previousCount = ctx.openedPages.length;
       if (!ctx.openedPages.includes(next)) ctx.openedPages.push(next);
       ctx.page = next;
-      await ctx.inspector?.attachPage(next);
+      // Ego labels agent pages p1, p2, ...; keep the runner label in sync so
+      // StepResult/diagnosis can correlate events to the active page.
+      ctx.pageLabel = `p${Math.max(ctx.openedPages.length, previousCount + 1)}`;
+      await ctx.inspector?.attachPage(next, ctx.pageLabel);
       return;
     }
     case "switchPage": {
@@ -561,6 +570,7 @@ async function executeStep(ctx: StepContext, step: TestStep): Promise<void> {
       const next = ctx.task.page(label);
       if (!ctx.openedPages.includes(next)) ctx.openedPages.push(next);
       ctx.page = next;
+      ctx.pageLabel = label;
       await ctx.inspector?.attachPage(next, label);
       return;
     }

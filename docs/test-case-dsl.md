@@ -126,7 +126,17 @@ Cancellation is two-level:
 
 ## Events and artifacts
 
-By default `runCase` enables CDP monitoring (`monitor: true`) and records normalized `TestEvent`s for network requests/responses/failures, console messages and page errors. Disable with `monitor: false` (CLI `--no-monitor`). Events are redacted like other outputs, saved to `events.json` when present, and summarized in `history.jsonl`. Non-passed results include a deterministic `diagnosis` (`category`, `summary`, `failedStepId`, `relatedEventIds`, `indicators`).
+By default `runCase` enables CDP monitoring (`monitor: true`) and records normalized `TestEvent`s for network requests/responses/failures, console messages and page errors. Disable with `monitor: false` (CLI `--no-monitor`). Events are redacted like other outputs, saved to `events.json` when present, and summarized in `history.jsonl`. Pending network requests are isolated per page (`pageLabel + requestId`) so identical CDP request ids on different pages do not mix.
+
+Non-passed results include a deterministic `diagnosis`:
+
+- `category`, `summary`, `failedStepId`
+- `primaryEventId` when the primary cause is event-based
+- `relatedEventIds` (correlated error events) and `secondaryEventIds` (other observed error events)
+- `secondaryIssues` (human-readable secondary findings, e.g. an earlier-step JS exception)
+- `indicators` and `confidence` (`high` / `medium` / `low`)
+
+Events are correlated with the failed step id, the active page label (`StepResult.pageLabel`) and the failed step's time window; events from other steps or pages are reported as secondary issues instead of overriding a direct locator/timeout failure. Assertion failures are case-level and consider events from the page being asserted.
 
 Options that affect artifacts: `maskSelectors` (CLI `--mask-selector`, repeatable) adds CSS selectors masked in screenshots; `runId` and `batchId` (CLI `--run-id`, `--batch-id`) are recorded in results and history.
 

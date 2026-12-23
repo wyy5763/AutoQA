@@ -53,6 +53,8 @@ export interface StepResult {
   startedAt: string;
   finishedAt: string;
   durationMs: number;
+  /** Page label the step was executing on (e.g. `p1`, `p2`). */
+  pageLabel?: string;
   attempts?: number;
   message?: string;
   data?: unknown;
