@@ -2,7 +2,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { runCase } from "../core/runner.js";
+import { runCase, createBlockedResult, evaluateCasePreconditions, type CasePreflightOptions } from "../core/runner.js";
 import { TestCaseValidationError, validateTestCase } from "../core/schema.js";
 import type { RiskApproval } from "../policies/risk-policy.js";
 import type { TestResult } from "../core/types.js";
@@ -10,7 +10,7 @@ import { EgoLiveRuntime } from "../ego/live-adapter.js";
 import { inspectEgoRuntime } from "../ego/runtime-info.js";
 import { exploreSite } from "../explorer/explorer.js";
 import type { ExploreOptions, ExploreResult } from "../explorer/types.js";
-import { FileResultStore } from "../storage/run-store.js";
+import { createRunId, FileResultStore, type SavedRun } from "../storage/run-store.js";
 
 const USAGE = `AutoQA 2.0 CLI
 
@@ -30,11 +30,15 @@ Commands:
 Run options:
   --base-url <url>         Base URL for relative goto steps
   --evidence-dir <dir>     Evidence output directory (screenshots/snapshots)
+  --mask-selector <css>    Extra sensitive CSS selector to mask in screenshots (repeatable)
   --results-dir <dir>      Run result store directory (default artifacts/runs)
+  --batch-id <id>          Batch identifier stored in result/history summaries
+  --run-id <id>            Explicit run identifier (default generated)
   --allow-caution          Allow risk=caution cases (requires --approval-id)
   --allow-destructive      Allow risk=destructive cases (requires --approval-id)
   --approval-id <id>       Approval identifier recorded in the result audit trail
   --approved-by <name>     Optional approver recorded with the approval id
+  --no-monitor             Disable CDP network/console event monitoring
   --json                   Print the full test result JSON
 
 Explore options:
@@ -145,11 +149,15 @@ async function runCommand(args: string[]): Promise<void> {
     options: {
       "base-url": { type: "string" },
       "evidence-dir": { type: "string" },
+      "mask-selector": { type: "string", multiple: true },
       "results-dir": { type: "string" },
+      "batch-id": { type: "string" },
+      "run-id": { type: "string" },
       "allow-caution": { type: "boolean" },
       "allow-destructive": { type: "boolean" },
       "approval-id": { type: "string" },
       "approved-by": { type: "string" },
+      "no-monitor": { type: "boolean" },
       json: { type: "boolean" },
       help: { type: "boolean", short: "h" }
     }
@@ -166,34 +174,71 @@ async function runCommand(args: string[]): Promise<void> {
   const filePath = path.resolve(process.cwd(), file);
   const raw: unknown = JSON.parse(await readFile(filePath, "utf8"));
   const testCase = validateTestCase(raw, filePath);
+  const runId = parsed.values["run-id"] ?? createRunId(testCase.id);
+
+  const preflightOptions: CasePreflightOptions = {};
+  if (parsed.values["allow-caution"]) preflightOptions.allowCaution = true;
+  if (parsed.values["allow-destructive"]) preflightOptions.allowDestructive = true;
+  const approvalId = parsed.values["approval-id"];
+  if (approvalId !== undefined) {
+    const approval: RiskApproval = { id: approvalId };
+    if (parsed.values["approved-by"] !== undefined) {
+      approval.approvedBy = parsed.values["approved-by"];
+    }
+    preflightOptions.approval = approval;
+  }
+
+  const resultsDir = parsed.values["results-dir"] !== undefined
+    ? path.resolve(process.cwd(), parsed.values["results-dir"])
+    : path.resolve(process.cwd(), "artifacts", "runs");
+  const store = new FileResultStore(resultsDir);
+  const saveOptions: { runId: string; batchId?: string } = { runId };
+  const batchId = parsed.values["batch-id"];
+  if (batchId !== undefined) saveOptions.batchId = batchId;
+
+  // Preflight before creating the Ego runtime: blocked cases never start a
+  // browser bridge process or a TaskSpace.
+  const preflight = evaluateCasePreconditions(testCase, preflightOptions);
+  if (!preflight.allowed) {
+    const clock = () => new Date();
+    const started = clock();
+    const blocked = createBlockedResult(
+      testCase,
+      preflight.riskDecision,
+      preflight.reason,
+      clock,
+      started,
+      { runId }
+    );
+    const saved = await store.save(blocked, saveOptions);
+    if (parsed.values.json) {
+      console.log(JSON.stringify(blocked, null, 2));
+    } else {
+      printResult(blocked);
+      printSavedRun(saved);
+    }
+    process.exitCode = 1;
+    return;
+  }
 
   const runtime = await EgoLiveRuntime.create();
   try {
-    const options: Parameters<typeof runCase>[1] = { runtime };
+    const options: Parameters<typeof runCase>[1] = { runtime, runId, ...preflightOptions };
     if (parsed.values["base-url"] !== undefined) options.baseUrl = parsed.values["base-url"];
     if (parsed.values["evidence-dir"] !== undefined) {
       options.evidenceDir = path.resolve(process.cwd(), parsed.values["evidence-dir"]);
     }
-    if (parsed.values["allow-caution"]) options.allowCaution = true;
-    if (parsed.values["allow-destructive"]) options.allowDestructive = true;
-    const approvalId = parsed.values["approval-id"];
-    if (approvalId !== undefined) {
-      const approval: RiskApproval = { id: approvalId };
-      if (parsed.values["approved-by"] !== undefined) {
-        approval.approvedBy = parsed.values["approved-by"];
-      }
-      options.approval = approval;
+    if (parsed.values["mask-selector"] !== undefined) {
+      options.maskSelectors = parsed.values["mask-selector"];
     }
+    if (parsed.values["no-monitor"]) options.monitor = false;
     const result = await runCase(testCase, options);
-    const resultsDir = parsed.values["results-dir"] !== undefined
-      ? path.resolve(process.cwd(), parsed.values["results-dir"])
-      : path.resolve(process.cwd(), "artifacts", "runs");
-    const saved = await new FileResultStore(resultsDir).save(result);
+    const saved = await store.save(result, saveOptions);
     if (parsed.values.json) {
       console.log(JSON.stringify(result, null, 2));
     } else {
       printResult(result);
-      console.log(`Saved run: ${saved.resultPath}`);
+      printSavedRun(saved);
     }
     process.exitCode = result.status === "passed" ? 0 : 1;
   } finally {
@@ -313,8 +358,17 @@ function printExploreSummary(result: ExploreResult): void {
   }
 }
 
+function printSavedRun(saved: SavedRun): void {
+  console.log(`Saved run: ${saved.resultPath}`);
+  if (saved.eventsPath) console.log(`Events file: ${saved.eventsPath}`);
+  console.log(`History: ${saved.historyPath}`);
+}
+
 function printResult(result: TestResult): void {
-  console.log(`Case: ${result.caseId} ${result.title}`);
+  const meta = result.runId
+    ? ` [${result.runId}${result.caseVersion ? ` / v${result.caseVersion}` : ""}]`
+    : "";
+  console.log(`Case: ${result.caseId} ${result.title}${meta}`);
   console.log(`Status: ${result.status}`);
   console.log(`Duration: ${result.durationMs}ms`);
   if (result.riskDecision) {
@@ -326,6 +380,15 @@ function printResult(result: TestResult): void {
     );
   }
   if (result.error) console.log(`Error: ${result.error}`);
+  if (result.diagnosis) {
+    console.log(`Diagnosis: [${result.diagnosis.category}] ${result.diagnosis.summary}`);
+  }
+  if (result.events && result.events.length > 0) {
+    const counts: Record<string, number> = {};
+    for (const event of result.events) counts[event.type] = (counts[event.type] ?? 0) + 1;
+    const detail = Object.entries(counts).map(([type, count]) => `${type}=${count}`).join(", ");
+    console.log(`Events: ${result.events.length} (${detail})`);
+  }
   console.log("Steps:");
   for (const step of result.steps) {
     const attempts = step.attempts && step.attempts > 1 ? ` (attempts: ${step.attempts})` : "";

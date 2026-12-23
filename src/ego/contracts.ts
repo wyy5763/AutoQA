@@ -32,6 +32,13 @@ export interface EgoPageAdapter {
   scroll?(options?: EgoScrollOptions): Promise<void>;
   acceptDialog?(promptText?: string): Promise<boolean>;
   dismissDialog?(): Promise<boolean>;
+  /** Draws an opaque overlay over sensitive elements before screenshots. */
+  maskSensitive?(selectors: string[]): Promise<number>;
+  unmaskSensitive?(): Promise<void>;
+  /** Enables CDP network/console buffering on this page (Ego page.events()). */
+  startMonitoring?(options?: EgoMonitoringOptions): Promise<void>;
+  /** Reads and clears buffered CDP events for this page. */
+  events?(): Promise<EgoCdpEvent[]>;
   isVisible(target: string): Promise<boolean>;
   count(target: string): Promise<number>;
   /**
@@ -60,6 +67,17 @@ export interface EgoScrollOptions {
   amount?: number;
 }
 
+export interface EgoMonitoringOptions {
+  network?: boolean;
+  console?: boolean;
+}
+
+export interface EgoCdpEvent {
+  method: string;
+  params?: Record<string, unknown>;
+  sessionId?: string;
+}
+
 export interface EgoTaskSpaceAdapter {
   readonly id: string;
   readonly name?: string;
@@ -80,6 +98,12 @@ export interface EgoRuntimeAdapter {
   useTaskSpace?(nameOrId: string): Promise<EgoTaskSpaceAdapter>;
   /** Releases the adapter transport/process. Does not belong to runner logic. */
   close?(): Promise<void>;
+  /**
+   * Emergency shutdown for hard cancellation: closes the transport and child
+   * process immediately without waiting for graceful task.finish. Ego has no
+   * public API to cancel an in-flight action, so graceful cleanup may queue.
+   */
+  forceClose?(): Promise<void>;
 }
 
 export interface EgoRuntimeInfo {

@@ -32,5 +32,5 @@ This document records the first-pass migration boundary based on the accessible 
 3. ~~Add adapter contract tests and a non-production live smoke test.~~ (done)
 4. ~~Port baseline schema and menu expansion into Intelligent Explorer.~~ (done: `src/explorer/`, `autoqa explore`, `smoke:p2`)
 5. ~~Build the execution engine and safety foundations.~~ (done: strict DSL v0.3 schema, secrets resolver/redaction, risk policy, P3 actions, retries/cancellation, result store, CLI `validate`/policy flags, `smoke:p3`)
-6. Add normalized network events and extend evidence capture. (next)
+6. ~~Add normalized network events and extend evidence capture.~~ (done: `src/events/`, `src/network/`, `src/console/`, `src/judgment/`, masked screenshots, `events.json` + `history.jsonl`, `examples/p4-smoke.ts` / `smoke:p4`)
 7. Port coverage-gap and supplemental-case generation.

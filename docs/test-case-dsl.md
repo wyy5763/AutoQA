@@ -93,6 +93,21 @@ Step-level options shared by actions: `timeoutMs` (1–600000), `description`, a
 
 `maxAttempts` is 1–5 (default 1), `delayMs` is 0–60000 (default 0). Only failed steps are retried; the result records `attempts` and emits `step:retry` events. Cancellation is never retried.
 
+`retry.idempotent` (optional boolean) controls the retry policy validated before execution:
+
+- Default retryable actions: `wait`, `waitSelector`, `waitUrl`, `fill`.
+- Default non-retryable actions (`goto`, `click`, `check`, `uncheck`, `select`, `upload`, `scroll`, `acceptDialog`, `dismissDialog`, `newPage`, `switchPage`): setting `maxAttempts > 1` is rejected by validation with message `... is not retryable by default; set retry.idempotent=true to allow retries`.
+- `idempotent: true` explicitly allows retries for any action; `idempotent: false` explicitly denies retries (`... retry denied by retry.idempotent=false`).
+
+```json
+{
+  "id": "S5",
+  "action": "click",
+  "target": "css=#submit",
+  "retry": { "maxAttempts": 2, "delayMs": 300, "idempotent": true }
+}
+```
+
 ### Multi-page flows
 
 - The runner starts on page `p1`.
@@ -103,6 +118,17 @@ Step-level options shared by actions: `timeoutMs` (1–600000), `description`, a
 ### Cancellation
 
 `runCase(testCase, { signal })` accepts an `AbortSignal`. The runner checks it before actions, assertions, retries, and between text/URL polling iterations. A cancelled case returns status `blocked` with `Run cancelled by signal`, and cleanup (evidence, page close, `task.finish`) still runs.
+
+Cancellation is two-level:
+
+- **Soft cancel**: the `AbortSignal` stops between actions/waits and cleanup still runs gracefully.
+- **Hard cancel**: if an in-flight action does not settle within `cancelGraceMs` (runner option, default `5000` ms, exported as `DEFAULT_HARD_CANCEL_GRACE_MS`), the runner calls `runtime.forceClose()` to drop the bridge transport/process, because Ego has no API to cancel an in-flight action. The result is still `blocked` with `Run cancelled by signal`.
+
+## Events and artifacts
+
+By default `runCase` enables CDP monitoring (`monitor: true`) and records normalized `TestEvent`s for network requests/responses/failures, console messages and page errors. Disable with `monitor: false` (CLI `--no-monitor`). Events are redacted like other outputs, saved to `events.json` when present, and summarized in `history.jsonl`. Non-passed results include a deterministic `diagnosis` (`category`, `summary`, `failedStepId`, `relatedEventIds`, `indicators`).
+
+Options that affect artifacts: `maskSelectors` (CLI `--mask-selector`, repeatable) adds CSS selectors masked in screenshots; `runId` and `batchId` (CLI `--run-id`, `--batch-id`) are recorded in results and history.
 
 ## Risk policy
 

@@ -218,7 +218,7 @@ test("runner retries a failing step until it passes and records attempts", async
         id: "S2",
         action: "click",
         target: "css=#retry",
-        retry: { maxAttempts: 3, delayMs: 0 }
+        retry: { maxAttempts: 3, delayMs: 0, idempotent: true }
       }
     ]
   };
@@ -242,7 +242,7 @@ test("runner reports the final failed attempt after retries are exhausted", asyn
   const testCase: TestCase = {
     ...baseCase,
     steps: [
-      { id: "S1", action: "click", target: "css=#retry", retry: { maxAttempts: 2, delayMs: 0 } }
+      { id: "S1", action: "click", target: "css=#retry", retry: { maxAttempts: 2, delayMs: 0, idempotent: true } }
     ]
   };
   const result = await runCase(testCase, { runtime });

@@ -32,6 +32,7 @@ interface EgoPageLike {
   waitForSelector(selector: string, options?: Record<string, unknown>): Promise<unknown>;
   acceptDialog(promptText?: string): Promise<unknown>;
   dismissDialog(): Promise<unknown>;
+  events(): Promise<unknown[]>;
   cdp(
     method: string,
     params?: Record<string, unknown>,
@@ -342,6 +343,80 @@ async function handle(method: string, params: Record<string, unknown>): Promise<
       const page = getPage(String(params.space), String(params.label));
       const result = await page.dismissDialog();
       return Boolean(result);
+    }
+    case "page.maskSensitive": {
+      const page = getPage(String(params.space), String(params.label));
+      const selectors = Array.isArray(params.selectors) ? params.selectors.map(String) : [];
+      const masked = await page.evaluate(
+        (sels: string[]) => {
+          const layerId = "__autoqa_redaction_layer__";
+          const existing = document.getElementById(layerId);
+          if (existing) existing.remove();
+          if (sels.length === 0) return 0;
+          const layer = document.createElement("div");
+          layer.id = layerId;
+          layer.setAttribute("aria-hidden", "true");
+          layer.style.cssText =
+            "position:fixed;inset:0;pointer-events:none;z-index:2147483647;";
+          let count = 0;
+          for (const selector of sels) {
+            let nodes: Element[] = [];
+            try {
+              nodes = Array.from(document.querySelectorAll(selector));
+            } catch {
+              continue;
+            }
+            for (const node of nodes) {
+              const rect = node.getBoundingClientRect();
+              const left = Math.max(0, rect.left);
+              const top = Math.max(0, rect.top);
+              const right = Math.min(window.innerWidth, rect.right);
+              const bottom = Math.min(window.innerHeight, rect.bottom);
+              if (right <= left || bottom <= top) continue;
+              const box = document.createElement("div");
+              box.style.cssText =
+                "position:fixed;background:#111;pointer-events:none;z-index:2147483647;" +
+                `left:${left}px;top:${top}px;width:${right - left}px;height:${bottom - top}px;`;
+              layer.appendChild(box);
+              count += 1;
+            }
+          }
+          if (count > 0) document.documentElement.appendChild(layer);
+          return count;
+        },
+        selectors
+      );
+      return Number(masked ?? 0);
+    }
+    case "page.unmaskSensitive": {
+      const page = getPage(String(params.space), String(params.label));
+      await page.evaluate(() => {
+        const existing = document.getElementById("__autoqa_redaction_layer__");
+        if (existing) existing.remove();
+        return true;
+      });
+      return null;
+    }
+    case "page.startMonitoring": {
+      const page = getPage(String(params.space), String(params.label));
+      if (params.console !== false) {
+        // Ego hides page console events from CDP by default; disabling the
+        // automation signal and enabling Runtime exposes console/exception
+        // events through page.events(). Verified on Ego 0.6.5.39.
+        await page.cdp("egoAutomated.disable");
+        await page.cdp("Runtime.enable");
+      }
+      if (params.network !== false) {
+        await page.cdp("Network.enable");
+      }
+      // Drop setup events so monitoring starts with page activity.
+      await page.events();
+      return null;
+    }
+    case "page.events": {
+      const page = getPage(String(params.space), String(params.label));
+      const buffered = await page.events();
+      return Array.isArray(buffered) ? buffered : [];
     }
     case "page.isVisible": {
       const page = getPage(String(params.space), String(params.label));

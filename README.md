@@ -2,7 +2,7 @@
 
 AI-driven Web testing agent built around **Ego as the primary browser execution engine**.
 
-> Status: P1 (live Ego integration), P2 (Intelligent Explorer) and P3 (execution engine + safety foundations) are working. AutoQA can validate strict Test DSL v0.3 cases, apply risk policy and secret redaction, drive a real Ego browser through expanded actions, read semantic snapshots, capture evidence, decide pass/fail with deterministic assertions, explore a multi-page site into a persisted feature map, and persist run results.
+> Status: P1 (live Ego integration), P2 (Intelligent Explorer), P3 + P3.1 (execution engine, safety foundations, execution hardening) and P4 (network/console event capture + failure diagnosis) are working. AutoQA can validate strict Test DSL v0.3 cases, apply risk policy and secret redaction, drive a real Ego browser through expanded actions, mask sensitive fields in screenshot evidence, read semantic snapshots, capture network/console events over CDP, diagnose failures deterministically, explore a multi-page site into a persisted feature map, and persist run results, events and append-only history.
 
 ## Product principles
 
@@ -29,8 +29,10 @@ AutoQA Core
   ├─ Risk Policy (safe / caution / destructive + approvals)
   ├─ Secrets Resolver + Redaction
   ├─ Assertion Engine
-  ├─ Evidence Manager (redacted screenshot + snapshot)
-  ├─ Result Store (result.json + evidence-index.json)
+  ├─ Evidence Manager (redacted screenshot with sensitive-field masking + snapshot)
+  ├─ Event Bus + Network/Console Inspector (normalized CDP events)
+  ├─ Failure Diagnosis (deterministic rule-based classification)
+  ├─ Result Store (result.json + evidence-index.json + events.json + history.jsonl)
   ├─ Intelligent Explorer (feature map + snapshots + API capture)
   └─ Result Model
           │
@@ -57,12 +59,16 @@ Ego's `createTaskSpace` / `page.*` APIs only exist inside the `ego-browser nodej
 
 ```text
 src/
-  core/          # test case model, strict schema validation, runner, lifecycle, result types
+  core/          # test case model, strict schema validation, runner, lifecycle, result types, case version
   assertions/    # deterministic business assertions
-  evidence/      # screenshot and redacted semantic snapshot evidence
+  evidence/      # screenshot (masked) and redacted semantic snapshot evidence
   secrets/       # ${ENV} secret resolution and redaction
   policies/      # risk policy and approval decisions
-  storage/       # run result + evidence-index persistence
+  storage/       # run result, events, evidence-index and history persistence
+  events/        # TestEvent model, event bus, CDP inspector/collector session
+  network/       # network request/response/failure collector
+  console/       # console message / uncaught exception collector
+  judgment/      # deterministic failure classification and diagnosis context
   ego/
     contracts.ts # AutoQA browser boundary (independent of Ego SDK)
     targets.ts   # target normalization and count selector parsing
@@ -82,6 +88,8 @@ examples/
   p1-smoke/case.json / login.html
   p3-smoke.ts    # live P3 action + persistence acceptance flow
   p3-smoke/      # form/page2/upload fixture + local server helper
+  p4-smoke.ts    # live P4 network/console/error event acceptance flow
+  p4-smoke/      # events fixture (requests, HTTP 500, refused request, console + page errors)
   explorer-smoke.ts # live P2 exploration against a multi-page fixture
   explorer-site/ # multi-page fixture site + local server helper
 tests/           # unit tests + live Ego tests (auto-skip when Ego is absent)
@@ -123,6 +131,10 @@ npm run smoke:p2
 # assertions, evidence and run result persistence
 npm run smoke:p3
 
+# P4 acceptance smoke: collect real CDP network/console/page-error events,
+# normalize them into TestEvent records, diagnose failures and persist the run
+npm run smoke:p4
+
 # Validate a test case against Test DSL v0.3
 npm run cli -- validate examples/p1-smoke/case.json
 
@@ -135,7 +147,9 @@ npm run cli -- explore https://your-site.example/ \
   --out artifacts/explorer/feature-map.json \
   --evidence-dir artifacts/explorer/snapshots
 
-# Run any JSON test case from the CLI (persists result to artifacts/runs by default)
+# Run any JSON test case from the CLI (persists result to artifacts/runs by default).
+# Additional flags: --mask-selector <css> (repeatable), --batch-id, --run-id,
+# --no-monitor (disable CDP event monitoring)
 npm run cli -- run examples/p1-smoke/case.json \
   --base-url http://127.0.0.1:4173 \
   --evidence-dir artifacts/p1-smoke-cli \
@@ -210,7 +224,23 @@ Safety filters skip non-HTTP links, asset/download extensions, and destructive/l
 - **Cancellation**: `runCase(..., { signal })` stops between actions/waits and still captures cleanup and `task.finish`.
 - **Risk policy**: `safe` runs by default; `caution` requires `--allow-caution` + approval id; `destructive` requires `--allow-destructive` + approval id. Blocked cases return `status: "blocked"` without opening a browser.
 - **Secrets**: `${ENV_NAME}` placeholders in step values are resolved from `options.env`/`process.env`; missing variables block the run before the browser opens, and resolved values are masked as `***` in events, errors, results and snapshot evidence.
-- **Result persistence**: `autoqa run` stores `artifacts/runs/<project>/<runId>/result.json` and `evidence-index.json` (`schemaVersion: "autoqa.run.v1"`); override the root with `--results-dir`.
+- **Result persistence**: `autoqa run` stores `artifacts/runs/<project>/<runId>/result.json`, `evidence-index.json`, optional `events.json`, and appends one summary line to `<project>/history.jsonl` (`schemaVersion: "autoqa.run.v1"`); override the root with `--results-dir`.
+
+### Execution hardening (P3.1)
+
+- **Retry policy**: only `wait`, `waitSelector`, `waitUrl` and `fill` are retryable by default; side-effecting actions (`click`, `upload`, `goto`, dialog actions, ...) require `retry.idempotent: true`, and `retry.idempotent: false` explicitly denies retries. The policy is enforced at validation time before any runtime is created.
+- **Screenshot masking**: before every screenshot, sensitive regions (`password`/`token` inputs, `[data-autoqa-sensitive]`, `[data-sensitive]`, plus `--mask-selector` extras) are covered by an opaque overlay and removed afterwards. If the adapter cannot mask, capture is refused instead of leaking an unmasked screenshot.
+- **CLI preflight**: risk policy and secret resolution are evaluated before the CLI spawns the Ego bridge; blocked runs are persisted as results without opening a browser.
+- **Two-level cancellation**: soft cancel (AbortSignal) stops between actions/waits and still runs cleanup; if an in-flight action exceeds the grace period (`cancelGraceMs`, default 5s), the runner force-closes the bridge transport (`runtime.forceClose()`), since Ego has no API to interrupt an in-flight action.
+- **Result metadata and history**: results record `runId`, `caseVersion` (stable hash of case content), priority, tags and optional `batchId`; `history.jsonl` is append-only and `result.json` carries a `summary` with step/assertion/evidence/event/error counts and diagnosis category.
+- **Secret redaction** also applies to collected events (`events.json` never contains resolved secret values).
+
+## Event monitoring and failure diagnosis (P4)
+
+- **Event model**: `TestEvent` (`src/events/types.ts`) covers `network.request`, `network.response`, `network.failed`, `console.log/info/warning/error` and `page.error`, with `runId`, `caseId`, step scope, timestamp, URL/method/status/message and optional evidence links.
+- **Inspector**: `InspectorSession` reads the page's CDP event buffer via `page.events()` before each step boundary, normalizes raw CDP events through `NetworkCollector` / `ConsoleCollector`, redacts secrets and pushes them onto the `EventBus`. Monitoring is enabled by default and can be disabled with `monitor: false` / `--no-monitor`.
+- **Failure diagnosis**: non-passed results get a deterministic `diagnosis` (`category`, `summary`, `failedStepId`, `relatedEventIds`, `indicators`) from `src/judgment/`. Categories include policy/secret/cancellation blocks, browser `page.error`, `network_failure`, `http_error`, `console_error`, `timeout`, `locator_failure`, `assertion_failure` and `step_failure`; explicit request cancellations are ignored as network failures.
+- **Persistence**: collected events are written to `events.json` next to `result.json`; summary counts (`eventCount`, `networkErrorCount`, `consoleErrorCount`, `pageErrorCount`, `diagnosisCategory`) are stored in `summary` and `history.jsonl`.
 
 See [docs/test-case-dsl.md](docs/test-case-dsl.md) for the full DSL v0.3 reference.
 
@@ -227,7 +257,8 @@ See [docs/test-case-dsl.md](docs/test-case-dsl.md) for the full DSL v0.3 referen
 - [x] P1 acceptance: real page open + structure snapshot + fill/click + deterministic assertions
 - [x] Intelligent Explorer and feature-map persistence (P2)
 - [x] P3 execution engine and safety foundations (DSL v0.3 schema, secrets, risk policy, expanded actions, retries/cancellation, result store, CLI `validate`)
-- [ ] Network and Console Inspector / failure triage
+- [x] P3.1 execution hardening (idempotent retry policy, screenshot masking, CLI preflight, two-level cancellation, run metadata/history)
+- [x] P4 Network/Console Inspector, normalized TestEvent model and deterministic failure diagnosis
 - [ ] HTML report and coverage-gap engine
 - [ ] Agent orchestration
 

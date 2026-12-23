@@ -77,6 +77,42 @@ test("schema enforces action-specific step shapes", () => {
   );
 });
 
+test("schema enforces action-level retry policy and idempotent override", () => {
+  expectInvalid(
+    {
+      ...validCase,
+      steps: [
+        { id: "S1", action: "goto", value: "/" },
+        { id: "S2", action: "click", target: "css=#submit", retry: { maxAttempts: 2 } }
+      ]
+    },
+    /step "S2" action "click" is not retryable by default; set retry\.idempotent=true/
+  );
+  expectInvalid(
+    {
+      ...validCase,
+      steps: [{ id: "S1", action: "upload", target: "css=#file", value: "/tmp/a.txt", retry: { maxAttempts: 2 } }]
+    },
+    /action "upload" is not retryable by default/
+  );
+  expectInvalid(
+    {
+      ...validCase,
+      steps: [{ id: "S1", action: "wait", target: "ok", retry: { maxAttempts: 2, idempotent: false } }]
+    },
+    /step "S1" action "wait" retry denied by retry\.idempotent=false/
+  );
+
+  const allowed = [
+    { id: "S1", action: "wait", target: "ok", retry: { maxAttempts: 2 } },
+    { id: "S2", action: "waitSelector", target: "css=#ok", retry: { maxAttempts: 2 } },
+    { id: "S3", action: "waitUrl", value: "/done", retry: { maxAttempts: 2 } },
+    { id: "S4", action: "fill", target: "css=#q", value: "x", retry: { maxAttempts: 2 } },
+    { id: "S5", action: "click", target: "css=#submit", retry: { maxAttempts: 2, idempotent: true } }
+  ];
+  assert.equal(validateTestCase({ ...validCase, steps: allowed }).steps.length, 5);
+});
+
 test("schema validates retry, timeouts and assertions", () => {
   expectInvalid(
     {

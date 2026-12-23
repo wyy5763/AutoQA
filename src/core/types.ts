@@ -1,3 +1,6 @@
+import type { TestEvent } from "../events/types.js";
+import type { FailureDiagnosis } from "../judgment/failure-classifier.js";
+
 export type TestStatus = "passed" | "failed" | "skipped" | "blocked";
 export type Severity = "critical" | "high" | "medium" | "low";
 export type RiskLevel = "safe" | "caution" | "destructive";
@@ -5,6 +8,11 @@ export type RiskLevel = "safe" | "caution" | "destructive";
 export interface StepRetry {
   maxAttempts?: number;
   delayMs?: number;
+  /**
+   * Explicitly opts a non-idempotent action into retries (or denies retries
+   * for a normally retryable action when false). Defaults are action-based.
+   */
+  idempotent?: boolean;
 }
 
 export interface TestStep {
@@ -67,10 +75,14 @@ export interface RiskDecision {
 }
 
 export interface TestResult {
+  runId?: string;
   caseId: string;
+  caseVersion?: string;
   title: string;
   project: string;
   environment: string;
+  priority?: TestCase["priority"];
+  tags?: string[];
   status: TestStatus;
   startedAt: string;
   finishedAt: string;
@@ -78,6 +90,8 @@ export interface TestResult {
   steps: StepResult[];
   assertions: AssertionResult[];
   evidence: EvidenceRecord[];
+  events?: TestEvent[];
+  diagnosis?: FailureDiagnosis;
   riskDecision?: RiskDecision;
   error?: string;
 }

@@ -17,35 +17,153 @@ import type {
 import { evaluateAssertion } from "../assertions/engine.js";
 import { FileEvidenceManager } from "../evidence/manager.js";
 import { validateTestCase } from "./schema.js";
-import { MissingSecretError, resolveSecrets } from "../secrets/resolver.js";
+import { computeCaseVersion } from "./case-version.js";
+import { MissingSecretError, resolveSecrets, type ResolvedSecrets } from "../secrets/resolver.js";
 import { createRedactor, redactUnknown, type Redactor } from "../secrets/redact.js";
 import {
   evaluateRiskPolicy,
   type RiskApproval,
   type RiskPolicyOptions
 } from "../policies/risk-policy.js";
+import { EventBus } from "../events/event-bus.js";
+import { InspectorSession } from "../events/inspector.js";
+import type { TestEvent } from "../events/types.js";
+import { buildFailureContext } from "../judgment/failure-context.js";
+
+export const DEFAULT_HARD_CANCEL_GRACE_MS = 5_000;
 
 export interface RunnerOptions {
   runtime: EgoRuntimeAdapter;
+  runId?: string;
   baseUrl?: string;
   evidenceDir?: string;
+  /** Extra CSS selectors to mask in screenshots (defaults are always applied). */
+  maskSelectors?: string[];
   /** Environment used to resolve `${VAR}` placeholders. Default: process.env. */
   env?: Record<string, string | undefined>;
   allowCaution?: boolean;
   allowDestructive?: boolean;
   approval?: RiskApproval;
-  /** Cancels the run between actions, retries and waits. Cleanup still runs. */
+  /** Soft-cancels between actions; hard-cancels after the grace period. */
   signal?: AbortSignal;
+  /** Grace period before force-closing the runtime for a hung action. Default 5000ms. */
+  hardCancelGraceMs?: number;
+  /** Enables CDP network/console monitoring when supported. Default true. */
+  monitor?: boolean;
   now?: () => Date;
   onEvent?: (event: { type: string; caseId: string; detail?: unknown }) => void;
+}
+
+export interface CasePreflightOptions {
+  env?: Record<string, string | undefined>;
+  allowCaution?: boolean;
+  allowDestructive?: boolean;
+  approval?: RiskApproval;
+}
+
+export type CasePreflight =
+  | {
+      allowed: true;
+      riskDecision: RiskDecision;
+      testCase: TestCase;
+      resolvedSecrets: ResolvedSecrets;
+      redact: Redactor;
+    }
+  | {
+      allowed: false;
+      riskDecision: RiskDecision;
+      reason: string;
+      stage: "risk" | "secrets";
+    };
+
+/**
+ * Runs all pre-browser checks (risk policy, then secrets) so CLI callers can
+ * block a case without launching the Ego runtime.
+ */
+export function evaluateCasePreconditions(
+  testCase: TestCase,
+  options: CasePreflightOptions = {}
+): CasePreflight {
+  const policyOptions: RiskPolicyOptions = {};
+  if (options.allowCaution !== undefined) policyOptions.allowCaution = options.allowCaution;
+  if (options.allowDestructive !== undefined) policyOptions.allowDestructive = options.allowDestructive;
+  if (options.approval !== undefined) policyOptions.approval = options.approval;
+  const riskDecision = evaluateRiskPolicy(testCase.risk, policyOptions);
+  if (!riskDecision.allowed) {
+    return { allowed: false, riskDecision, reason: riskDecision.reason, stage: "risk" };
+  }
+  try {
+    const resolved = resolveSecrets(testCase, options.env ?? process.env);
+    return {
+      allowed: true,
+      riskDecision,
+      testCase: resolved.testCase,
+      resolvedSecrets: resolved,
+      redact: createRedactor(resolved.secretValues)
+    };
+  } catch (cause) {
+    if (cause instanceof MissingSecretError) {
+      return { allowed: false, riskDecision, reason: cause.message, stage: "secrets" };
+    }
+    throw cause;
+  }
+}
+
+export interface BlockedResultMeta {
+  runId?: string;
+  caseVersion?: string;
+}
+
+export function createBlockedResult(
+  testCase: TestCase,
+  riskDecision: RiskDecision,
+  reason: string,
+  now: () => Date = () => new Date(),
+  started: Date = now(),
+  meta: BlockedResultMeta = {}
+): TestResult {
+  const finished = now();
+  const result: TestResult = {
+    runId: meta.runId ?? `adhoc-${started.getTime()}`,
+    caseId: testCase.id,
+    caseVersion: meta.caseVersion ?? computeCaseVersion(testCase),
+    title: testCase.title,
+    project: testCase.project,
+    environment: testCase.environment,
+    priority: testCase.priority,
+    status: "blocked",
+    startedAt: started.toISOString(),
+    finishedAt: finished.toISOString(),
+    durationMs: finished.getTime() - started.getTime(),
+    steps: [],
+    assertions: [],
+    evidence: [],
+    events: [],
+    riskDecision,
+    error: reason
+  };
+  if (testCase.tags) result.tags = [...testCase.tags];
+  const diagnosis = buildFailureContext({
+    status: "blocked",
+    error: reason,
+    steps: [],
+    assertions: [],
+    events: [],
+    riskDecision
+  });
+  if (diagnosis) result.diagnosis = diagnosis;
+  return result;
 }
 
 interface StepContext {
   task: EgoTaskSpaceAdapter;
   page: EgoPageAdapter;
   openedPages: EgoPageAdapter[];
-  baseUrl?: string;
-  signal?: AbortSignal;
+  runtime: EgoRuntimeAdapter;
+  hardCancelGraceMs: number;
+  baseUrl: string | undefined;
+  signal: AbortSignal | undefined;
+  inspector: InspectorSession | undefined;
 }
 
 class CancelledError extends Error {
@@ -55,58 +173,67 @@ class CancelledError extends Error {
   }
 }
 
+class HardCancelledError extends Error {
+  constructor(graceMs: number) {
+    super(`Run hard-cancelled after ${graceMs}ms grace period`);
+    this.name = "HardCancelledError";
+  }
+}
+
 export async function runCase(input: TestCase, options: RunnerOptions): Promise<TestResult> {
   const testCase = validateTestCase(input, input.id ?? "test case");
   const now = options.now ?? (() => new Date());
   const started = now();
+  const startedAt = started.toISOString();
+  const runId = options.runId ?? `adhoc-${started.getTime()}`;
+  const caseVersion = computeCaseVersion(testCase);
   const steps: TestResult["steps"] = [];
   const assertions: AssertionResult[] = [];
   const evidence: TestResult["evidence"] = [];
 
-  const policyOptions: RiskPolicyOptions = {};
-  if (options.allowCaution !== undefined) policyOptions.allowCaution = options.allowCaution;
-  if (options.allowDestructive !== undefined) policyOptions.allowDestructive = options.allowDestructive;
-  if (options.approval !== undefined) policyOptions.approval = options.approval;
-  const riskDecision = evaluateRiskPolicy(testCase.risk, policyOptions);
-
-  const identity: Redactor = (text) => text;
-  if (!riskDecision.allowed) {
+  const preflight = evaluateCasePreconditions(testCase, options);
+  if (!preflight.allowed) {
     options.onEvent?.({
       type: "case:blocked",
       caseId: testCase.id,
-      detail: { risk: riskDecision.risk, reason: riskDecision.reason }
+      detail: { stage: preflight.stage, reason: preflight.reason }
     });
-    return blockedResult(testCase, started, now(), riskDecision, riskDecision.reason);
+    return createBlockedResult(testCase, preflight.riskDecision, preflight.reason, now, started, {
+      runId,
+      caseVersion
+    });
   }
 
-  let resolvedSecrets: ReturnType<typeof resolveSecrets>;
-  try {
-    resolvedSecrets = resolveSecrets(testCase, options.env ?? process.env);
-  } catch (cause) {
-    if (cause instanceof MissingSecretError) {
-      options.onEvent?.({
-        type: "case:blocked",
-        caseId: testCase.id,
-        detail: { reason: cause.message }
-      });
-      return blockedResult(testCase, started, now(), riskDecision, cause.message);
-    }
-    throw cause;
-  }
-
-  const resolvedCase = resolvedSecrets.testCase;
-  const redact = createRedactor(resolvedSecrets.secretValues);
+  const { riskDecision, redact } = preflight;
+  const resolvedCase = preflight.testCase;
   const redactMessage = (cause: unknown): string => redact(errorMessage(cause));
+  const graceCandidate = options.hardCancelGraceMs ?? DEFAULT_HARD_CANCEL_GRACE_MS;
+  const hardCancelGraceMs =
+    Number.isFinite(graceCandidate) && graceCandidate >= 0
+      ? graceCandidate
+      : DEFAULT_HARD_CANCEL_GRACE_MS;
 
   const evidenceManager = options.evidenceDir
-    ? new FileEvidenceManager(options.evidenceDir, redact)
+    ? new FileEvidenceManager(options.evidenceDir, redact, options.maskSelectors ?? [])
     : undefined;
+
+  const eventBus = new EventBus();
+  const inspector = new InspectorSession({
+    runId,
+    caseId: testCase.id,
+    redact,
+    now,
+    bus: eventBus,
+    monitor: options.monitor ?? true,
+    onEvent: (event: TestEvent) => {
+      options.onEvent?.({ type: "test:event", caseId: testCase.id, detail: event });
+    }
+  });
 
   let status: TestStatus = "passed";
   let error: string | undefined;
   let task: EgoTaskSpaceAdapter | undefined;
   let context: StepContext | undefined;
-  const startedAt = started.toISOString();
 
   const emit = (type: string, detail?: unknown) => {
     if (!options.onEvent) return;
@@ -122,12 +249,16 @@ export async function runCase(input: TestCase, options: RunnerOptions): Promise<
     throwIfAborted(options.signal);
     task = await options.runtime.createTaskSpace(`autoqa-${testCase.id}`);
     const initialPage = task.page("p1");
+    await inspector.attachPage(initialPage, "p1");
     context = {
       task,
       page: initialPage,
       openedPages: [initialPage],
-      ...(options.baseUrl !== undefined ? { baseUrl: options.baseUrl } : {}),
-      ...(options.signal !== undefined ? { signal: options.signal } : {})
+      runtime: options.runtime,
+      hardCancelGraceMs,
+      baseUrl: options.baseUrl,
+      signal: options.signal,
+      inspector
     };
 
     for (const step of resolvedCase.steps) {
@@ -143,17 +274,30 @@ export async function runCase(input: TestCase, options: RunnerOptions): Promise<
         attempts = attempt;
         throwIfAborted(options.signal);
         try {
-          await executeStep(context, step);
+          await guardAction(executeStep(context, step), context);
           lastCause = undefined;
           break;
         } catch (cause) {
           lastCause = cause;
-          if (cause instanceof CancelledError || options.signal?.aborted) break;
+          if (
+            cause instanceof CancelledError ||
+            cause instanceof HardCancelledError ||
+            options.signal?.aborted
+          ) {
+            break;
+          }
           if (attempt < maxAttempts) {
             if (delayMs > 0) await cancellableDelay(delayMs, options.signal);
             emit("step:retry", { stepId: step.id, attempt, maxAttempts, error: redactMessage(cause) });
           }
         }
+      }
+
+      // Collect page events for this step before recording the outcome or throwing.
+      try {
+        await inspector.collect(step.id);
+      } catch {
+        // Monitoring failures must not break test execution.
       }
 
       const finished = now();
@@ -168,23 +312,31 @@ export async function runCase(input: TestCase, options: RunnerOptions): Promise<
         });
         emit("step:passed", { stepId: step.id, attempts });
       } else {
+        const cancelled =
+          lastCause instanceof CancelledError ||
+          lastCause instanceof HardCancelledError ||
+          Boolean(options.signal?.aborted);
         steps.push({
           stepId: step.id,
-          status: "failed",
+          status: cancelled ? "blocked" : "failed",
           startedAt: stepStart.toISOString(),
           finishedAt: finished.toISOString(),
           durationMs: finished.getTime() - stepStart.getTime(),
           attempts,
           message: redactMessage(lastCause)
         });
-        emit("step:failed", { stepId: step.id, attempts, error: redactMessage(lastCause) });
+        emit(cancelled ? "step:cancelled" : "step:failed", {
+          stepId: step.id,
+          attempts,
+          error: redactMessage(lastCause)
+        });
         throw lastCause;
       }
     }
 
     for (const assertion of resolvedCase.assertions) {
       throwIfAborted(options.signal);
-      const result = await evaluateAssertion(context.page, assertion);
+      const result = await guardAction(evaluateAssertion(context.page, assertion), context);
       const safeResult = redactUnknown(result, redact);
       assertions.push(safeResult);
       if (safeResult.status === "failed") {
@@ -192,8 +344,13 @@ export async function runCase(input: TestCase, options: RunnerOptions): Promise<
         emit("assertion:failed", { assertion: safeResult });
       }
     }
+    throwIfAborted(options.signal);
   } catch (cause) {
-    if (cause instanceof CancelledError || options.signal?.aborted) {
+    if (cause instanceof HardCancelledError) {
+      status = "blocked";
+      error = redact(cause.message);
+      emit("case:hard-cancelled", { graceMs: hardCancelGraceMs });
+    } else if (cause instanceof CancelledError || options.signal?.aborted) {
       status = "blocked";
       error = "Run cancelled by signal";
       emit("case:cancelled");
@@ -203,6 +360,11 @@ export async function runCase(input: TestCase, options: RunnerOptions): Promise<
       emit("case:failed", { error });
     }
   } finally {
+    try {
+      await inspector.collect(undefined);
+    } catch {
+      // Best effort event drain before cleanup.
+    }
     // Evidence must be captured before Ego closes the Page and finishes the space.
     if (evidenceManager && context?.page) {
       const label = status === "passed" ? "final" : "failure";
@@ -228,11 +390,18 @@ export async function runCase(input: TestCase, options: RunnerOptions): Promise<
   }
 
   const finished = now();
-  return {
+  const events = inspector.events;
+  for (const message of Array.from(new Set(inspector.monitorErrors))) {
+    emit("monitor:warning", { message });
+  }
+  const result: TestResult = {
+    runId,
     caseId: testCase.id,
+    caseVersion,
     title: testCase.title,
     project: testCase.project,
     environment: testCase.environment,
+    priority: testCase.priority,
     status,
     startedAt,
     finishedAt: finished.toISOString(),
@@ -240,33 +409,21 @@ export async function runCase(input: TestCase, options: RunnerOptions): Promise<
     steps,
     assertions,
     evidence,
+    events,
     riskDecision,
     ...(error ? { error } : {})
   };
-}
-
-function blockedResult(
-  testCase: TestCase,
-  started: Date,
-  finished: Date,
-  riskDecision: RiskDecision,
-  reason: string
-): TestResult {
-  return {
-    caseId: testCase.id,
-    title: testCase.title,
-    project: testCase.project,
-    environment: testCase.environment,
-    status: "blocked",
-    startedAt: started.toISOString(),
-    finishedAt: finished.toISOString(),
-    durationMs: finished.getTime() - started.getTime(),
-    steps: [],
-    assertions: [],
-    evidence: [],
-    riskDecision,
-    error: reason
-  };
+  if (testCase.tags) result.tags = [...testCase.tags];
+  const diagnosis = buildFailureContext({
+    status,
+    ...(error !== undefined ? { error } : {}),
+    steps,
+    assertions,
+    events,
+    riskDecision
+  });
+  if (diagnosis) result.diagnosis = diagnosis;
+  return result;
 }
 
 async function executeStep(ctx: StepContext, step: TestStep): Promise<void> {
@@ -338,7 +495,7 @@ async function executeStep(ctx: StepContext, step: TestStep): Promise<void> {
     }
     case "wait": {
       if (!step.target) throw new Error(`Step ${step.id}: wait requires a text target`);
-      await waitForText(ctx.page, step.target, step.timeoutMs ?? 10_000, ctx.signal);
+      await waitForText(ctx.page, step.target, step.timeoutMs ?? 10_000, ctx.signal, ctx);
       return;
     }
     case "waitSelector": {
@@ -359,7 +516,7 @@ async function executeStep(ctx: StepContext, step: TestStep): Promise<void> {
     case "waitUrl": {
       const expected = String(step.value ?? "");
       if (!expected) throw new Error(`Step ${step.id}: waitUrl requires expected URL text`);
-      await waitForUrl(ctx.page, expected, step.timeoutMs ?? 10_000, ctx.signal);
+      await waitForUrl(ctx.page, expected, step.timeoutMs ?? 10_000, ctx.signal, ctx);
       return;
     }
     case "scroll": {
@@ -395,6 +552,7 @@ async function executeStep(ctx: StepContext, step: TestStep): Promise<void> {
       const next = await ctx.task.newPage();
       if (!ctx.openedPages.includes(next)) ctx.openedPages.push(next);
       ctx.page = next;
+      await ctx.inspector?.attachPage(next);
       return;
     }
     case "switchPage": {
@@ -403,6 +561,7 @@ async function executeStep(ctx: StepContext, step: TestStep): Promise<void> {
       const next = ctx.task.page(label);
       if (!ctx.openedPages.includes(next)) ctx.openedPages.push(next);
       ctx.page = next;
+      await ctx.inspector?.attachPage(next, label);
       return;
     }
     default:
@@ -410,16 +569,76 @@ async function executeStep(ctx: StepContext, step: TestStep): Promise<void> {
   }
 }
 
+/**
+ * Soft cancellation lets an in-flight action finish; if the signal is aborted
+ * and the action still has not settled after the grace period, the runtime is
+ * force-closed and the wait rejects with HardCancelledError.
+ */
+function guardAction<T>(action: Promise<T>, ctx: StepContext): Promise<T> {
+  const signal = ctx.signal;
+  if (!signal) return action;
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    const cleanup = () => {
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+      signal.removeEventListener("abort", onAbort);
+    };
+    const settle = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn();
+    };
+    const onAbort = () => {
+      if (settled || timer) return;
+      timer = setTimeout(() => {
+        settle(() => {
+          void emergencyClose(ctx.runtime);
+          reject(new HardCancelledError(ctx.hardCancelGraceMs));
+        });
+      }, ctx.hardCancelGraceMs);
+    };
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+    action.then(
+      (value) => settle(() => resolve(value)),
+      (cause) => settle(() => reject(cause))
+    );
+  });
+}
+
+function emergencyClose(runtime: EgoRuntimeAdapter): Promise<void> {
+  if (typeof runtime.forceClose === "function") {
+    try {
+      return Promise.resolve(runtime.forceClose()).catch(() => {});
+    } catch {
+      return Promise.resolve();
+    }
+  }
+  if (typeof runtime.close === "function") {
+    try {
+      return Promise.resolve(runtime.close()).catch(() => {});
+    } catch {
+      return Promise.resolve();
+    }
+  }
+  return Promise.resolve();
+}
+
 async function waitForText(
   page: EgoPageAdapter,
   expected: string,
   timeoutMs: number,
-  signal?: AbortSignal
+  signal: AbortSignal | undefined,
+  ctx: StepContext
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     throwIfAborted(signal);
-    if ((await page.getText()).includes(expected)) return;
+    const text = await guardAction(page.getText(), ctx);
+    if (text.includes(expected)) return;
     await cancellableDelay(250, signal);
   }
   throw new Error(`Timed out waiting for text: ${expected}`);
@@ -429,12 +648,14 @@ async function waitForUrl(
   page: EgoPageAdapter,
   expected: string,
   timeoutMs: number,
-  signal?: AbortSignal
+  signal: AbortSignal | undefined,
+  ctx: StepContext
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     throwIfAborted(signal);
-    if ((await page.currentUrl()).includes(expected)) return;
+    const url = await guardAction(page.currentUrl(), ctx);
+    if (url.includes(expected)) return;
     await cancellableDelay(250, signal);
   }
   throw new Error(`Timed out waiting for URL to contain: ${expected}`);

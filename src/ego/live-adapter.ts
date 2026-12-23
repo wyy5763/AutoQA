@@ -8,6 +8,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type {
+  EgoCdpEvent,
+  EgoMonitoringOptions,
   EgoPageAdapter,
   EgoRuntimeAdapter,
   EgoScrollOptions,
@@ -275,6 +277,25 @@ export class EgoLiveRuntime implements EgoRuntimeAdapter {
     return this.closePromise;
   }
 
+  forceClose(): Promise<void> {
+    if (!this.closePromise) this.closePromise = this.doForceClose();
+    return this.closePromise;
+  }
+
+  private async doForceClose(): Promise<void> {
+    this.failAllPending(new Error("Ego runtime was force-closed"));
+    if (this.socket) {
+      this.socket.destroy();
+      this.socket = undefined;
+    }
+    this.killChild();
+    this.child = undefined;
+    await Promise.all([
+      rm(this.readyFile, { force: true }).catch(() => {}),
+      rm(this.readyFile.replace(/\.json$/i, ".error.txt"), { force: true }).catch(() => {})
+    ]);
+  }
+
   private async doClose(): Promise<void> {
     for (const task of Array.from(this.tasks)) {
       try {
@@ -525,6 +546,38 @@ export class EgoLivePage implements EgoPageAdapter {
   async dismissDialog(): Promise<boolean> {
     this.assertOpen();
     return this.runtime.request<boolean>("page.dismissDialog", this.params(), 10_000);
+  }
+
+  async maskSensitive(selectors: string[]): Promise<number> {
+    this.assertOpen();
+    return this.runtime.request<number>(
+      "page.maskSensitive",
+      this.params({ selectors }),
+      10_000
+    );
+  }
+
+  async unmaskSensitive(): Promise<void> {
+    this.assertOpen();
+    await this.runtime.request<void>("page.unmaskSensitive", this.params(), 10_000);
+  }
+
+  async startMonitoring(options?: EgoMonitoringOptions): Promise<void> {
+    this.assertOpen();
+    const params = this.params();
+    if (options?.network !== undefined) params.network = options.network;
+    if (options?.console !== undefined) params.console = options.console;
+    await this.runtime.request<void>("page.startMonitoring", params, 15_000);
+  }
+
+  async events(): Promise<EgoCdpEvent[]> {
+    this.assertOpen();
+    const buffered = await this.runtime.request<unknown>("page.events", this.params(), 15_000);
+    if (!Array.isArray(buffered)) return [];
+    return buffered.filter(
+      (item): item is EgoCdpEvent =>
+        Boolean(item) && typeof item === "object" && typeof (item as { method?: unknown }).method === "string"
+    );
   }
 
   async isVisible(target: string): Promise<boolean> {

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>AutoQA P4 事件夹具</title>
+    <style>
+      body { font-family: sans-serif; margin: 24px; }
+      div { margin: 6px 0; }
+    </style>
+  </head>
+  <body>
+    <h1>AutoQA P4 网络与控制台事件夹具</h1>
+    <button id="load-btn" type="button">加载数据</button>
+    <div id="ok-result">pending</div>
+    <div id="fail-result">pending</div>
+    <div id="refused-result">pending</div>
+    <div id="result"></div>
+    <script>
+      const loadBtn = document.getElementById("load-btn");
+      loadBtn.addEventListener("click", async () => {
+        console.log("p4-log", { ok: true });
+        console.warn("p4-warn");
+        console.error("p4-error");
+
+        try {
+          const response = await fetch("/api/ok");
+          const text = await response.text();
+          document.getElementById("ok-result").textContent = `ok:${text}`;
+        } catch (error) {
+          document.getElementById("ok-result").textContent = "ok-failed";
+        }
+
+        try {
+          const response = await fetch("/api/fail");
+          const text = await response.text();
+          document.getElementById("fail-result").textContent = `status:${response.status}:${text}`;
+        } catch (error) {
+          document.getElementById("fail-result").textContent = "fail-request-error";
+        }
+
+        try {
+          await fetch("http://127.0.0.1:1/refused");
+        } catch (error) {
+          document.getElementById("refused-result").textContent = "refused";
+        }
+
+        setTimeout(() => {
+          throw new Error("p4-uncaught");
+        }, 20);
+
+        setTimeout(() => {
+          document.getElementById("result").textContent = "加载完成";
+        }, 150);
+      });
+    </script>
+  </body>
+</html>

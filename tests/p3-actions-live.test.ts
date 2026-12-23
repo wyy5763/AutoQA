@@ -41,6 +41,19 @@ test(
       const page = task.page("p1");
       await page.goto(`${fixture.baseUrl}/form.html`);
 
+      const maskedCount = await page.maskSensitive?.(['input[type="password"]']);
+      assert.equal(maskedCount, 1);
+      if (!page.evaluate) throw new Error("live adapter does not expose evaluate");
+      assert.equal(
+        await page.evaluate<boolean>(() => Boolean(document.getElementById("__autoqa_redaction_layer__"))),
+        true
+      );
+      await page.unmaskSensitive?.();
+      assert.equal(
+        await page.evaluate<boolean>(() => Boolean(document.getElementById("__autoqa_redaction_layer__"))),
+        false
+      );
+
       await page.select?.("css=#color", { label: "蓝色" });
       await waitForText(page, "已选择:blue");
 

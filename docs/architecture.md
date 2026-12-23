@@ -13,7 +13,13 @@ Owns test case schema validation (Ajv), step orchestration, timeouts, retries, c
 - `src/secrets/resolver.ts` — resolves `${ENV_NAME}` placeholders in step values before any browser opens; missing variables block the run.
 - `src/secrets/redact.ts` — masks all resolved secret values from step messages, result errors, assertions, events and snapshot evidence.
 - `src/policies/risk-policy.ts` — blocks `caution`/`destructive` cases unless explicitly opted in and accompanied by an approval id; unknown risks are always blocked.
-- `src/storage/run-store.ts` — persists `result.json` and `evidence-index.json` under `<resultsDir>/<project>/<runId>/` with `schemaVersion: "autoqa.run.v1"`.
+- `src/storage/run-store.ts` — persists `result.json` (with `summary`), `evidence-index.json`, optional `events.json` and an append-only `history.jsonl` under `<resultsDir>/<project>/` with `schemaVersion: "autoqa.run.v1"`.
+- `src/evidence/manager.ts` — masks sensitive regions (password/token inputs, `[data-autoqa-sensitive]`, `[data-sensitive]`, extra selectors) with an overlay before screenshots, removes it afterwards, and refuses capture when the adapter cannot mask.
+- `src/core/case-version.ts` — stable content hash of a test case (`caseVersion`) attached to results and history entries.
+- `src/core/schema.ts` — also enforces the retry policy: `wait`/`waitSelector`/`waitUrl`/`fill` are retryable by default; other actions require `retry.idempotent: true`; `retry.idempotent: false` always denies retries.
+- `src/events/` — `TestEvent` model (`types.ts`), `EventBus`, event factory and `InspectorSession` that drains `page.events()` CDP buffers and normalizes them.
+- `src/network/collector.ts`, `src/console/collector.ts` — normalize CDP network and console/page-error events into `TestEvent`s, ignoring explicitly canceled requests.
+- `src/judgment/` — deterministic rule-based failure classification (`FailureCategory`, `classifyFailure`) and diagnosis context linking failed steps/assertions to related events.
 
 ### AI agents
 Agents propose requirements, exploration paths, test cases, and explanations. They must return structured data validated against AutoQA schemas. The runner and assertion engine remain deterministic.
@@ -76,11 +82,27 @@ Feature types: `menu`, `tab`, `button`, `link`, `input`, `upload`, `download`, `
 
 The P3 action dispatch covers `select`, `check`/`uncheck`, `upload`, `waitSelector`, `waitUrl`, `scroll`, `acceptDialog`, `dismissDialog`, `newPage` and `switchPage`, in addition to the P1 `goto`/`click`/`fill`/`wait` actions. Ego's `isChecked` is implemented in the bridge because Ego has no native checked-state API (accessibility tree for role locators, CSS/XPath evaluation otherwise).
 
+## Execution hardening (P3.1)
+
+- **Preflight**: `evaluateCasePreconditions()` runs validation, risk policy and secret resolution without a runtime; the CLI calls it before spawning the Ego bridge, and blocked cases are persisted as `status: "blocked"` results.
+- **Retry policy**: enforced in `validateTestCase()`; `retry.idempotent` overrides the action default, and cancellation is never retried.
+- **Screenshot masking**: `EgoPageAdapter.maskSensitive/unmaskSensitive` overlay sensitive elements; `FileEvidenceManager` merges `DEFAULT_MASK_SELECTORS` with `maskSelectors` from options/`--mask-selector`. Capture fails closed if masking is unsupported.
+- **Two-level cancellation**: soft cancel checks the `AbortSignal` between actions, assertions, retries and polling iterations and still runs evidence/pages/`task.finish` cleanup. If the in-flight action exceeds `cancelGraceMs` (default 5s), the runner calls `runtime.forceClose()`, which closes the bridge transport/child process because Ego cannot interrupt an in-flight action. `EgoLiveTaskSpace.newPage` labels are cached by the adapter so multi-page tests can `switchPage` to them.
+- **Result metadata**: `TestResult` carries `runId`, `caseVersion`, `priority`, `tags`; `FileResultStore` writes `summary` (counts + diagnosis category) into `result.json` and appends it to `<project>/history.jsonl`. `createRunId()` produces `<timestamp>-<caseId>-<random>` ids that are path-safe.
+
+## Network / Console Inspector and failure diagnosis (P4)
+
+- **Collection path**: `runCase()` enables monitoring by default (`monitor: true`) via `page.startMonitoring({ network: true, console: true })`. Ego exposes buffered CDP events through `page.events()`; the bridge buffers network events by default and requires disabling `egoAutomated` before `Runtime.enable` to receive console events (handled in the bridge). `InspectorSession` drains events before/after steps, normalizes them with `NetworkCollector`/`ConsoleCollector`, redacts secrets and returns them; the runner attaches them to `TestResult.events` (and publishes to an `EventBus` when supplied). Monitoring problems are surfaced as `monitor:warning` run events without failing the case.
+- **Normalization**: `network.request/response/failed`, `console.log/info/warning/error`, `page.error`. Failed requests with `metadata.canceled === true` are excluded from network error counts. HTTP 4xx/5xx remain `network.response` with their status and are surfaced as `http_error` when diagnosing.
+- **Diagnosis**: after assertions/cleanup, non-passed results are classified deterministically by `buildFailureContext()` → `classifyFailure()`. Precedence: policy/secret/cancel blocks, then browser `page.error` (with related event ids), `network_failure`, `http_error`, `console_error`, `timeout`, `locator_failure`, `assertion_failure`, `step_failure`, `unknown`. Diagnosis is attached as `TestResult.diagnosis`.
+- **Persistence**: `events.json` is written only when events exist; `history.jsonl` lines are one `RunSummary` per run, including `eventCount`, `networkErrorCount`, `consoleErrorCount`, `pageErrorCount` and `diagnosisCategory`.
+
 ## Phase gates
 
 - P0: contracts, runtime adapter, runner, assertions, evidence, unit tests. (done)
 - P1: verified Ego live adapter, runtime diagnostics, CLI smoke run. (done)
 - P2: Intelligent Explorer and feature-map persistence. (done)
 - P3: execution engine and safety foundations: strict DSL v0.3 schema, secret resolution/redaction, risk policy with approvals, expanded actions, retries/cancellation, run result persistence, CLI `validate` and policy flags. (done)
-- P4: network/console evidence and failure triage.
+- P3.1: retry idempotency policy, screenshot masking, CLI preflight before runtime creation, two-level cancellation, run metadata and append-only history. (done)
+- P4: network/console event capture, normalized TestEvent model, deterministic failure diagnosis and event persistence. (done)
 - P5: agent orchestration, coverage analysis, HTML reporting.
