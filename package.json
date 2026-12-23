@@ -14,6 +14,8 @@
     "test:unit": "npm test",
     "doctor": "npm run build && node dist/src/cli/index.js doctor",
     "cli": "node dist/src/cli/index.js",
+    "workspace": "npm run build && node dist/src/cli/index.js workspace",
+    "overview": "npm run build && node dist/src/cli/index.js overview",
     "smoke:p1": "npm run build && node dist/examples/p1-smoke.js",
     "smoke:p2": "npm run build && node dist/examples/explorer-smoke.js",
     "smoke:p3": "npm run build && node dist/examples/p3-smoke.js",

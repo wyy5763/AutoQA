@@ -78,6 +78,33 @@ import type {
   SupplementOptions,
   TestExecutionRecord
 } from "../coverage/index.js";
+import {
+  PROJECT_MATRIX_FILE,
+  archiveRunToRound,
+  askOverviewQuestion,
+  computeTestMatrixStats,
+  createEmptyTestMatrix,
+  ingestCasesIntoMatrix,
+  ingestRunsIntoMatrix,
+  initReportRound,
+  loadRoundMeta,
+  loadTestMatrixFile,
+  mergeTestMatrices,
+  parseOverviewChoice,
+  parseRoundDirectoryName,
+  renderProjectOverview,
+  resolveReportsRoot,
+  roundLabelFromMeta,
+  safeDirectorySegment,
+  saveTestMatrixFile
+} from "../reporting/index.js";
+import type {
+  InitReportRoundOptions,
+  ProjectOverviewResult,
+  RoundMeta,
+  TestMatrix,
+  TestMatrixStats
+} from "../reporting/index.js";
 
 const USAGE = `AutoQA 2.0 CLI
 
@@ -86,6 +113,8 @@ Usage:
   autoqa validate <case.json> [--json]
   autoqa run <case.json> [options]
   autoqa report <run-dir|result.json> [options]
+  autoqa workspace init --project <name> --feature <feature> [options]
+  autoqa overview --project <name> [options]
   autoqa explore <start-url> [options]
   autoqa coverage [options]
   autoqa supplement [options]
@@ -101,6 +130,8 @@ Commands:
   validate  Validate a test case JSON file against Test DSL v0.3
   run       Execute a JSON test case against the real Ego browser
   report    Render a self-contained HTML report from a persisted run
+  workspace Initialize a reports/{date}-{feature}-第{N}轮 delivery workspace with meta.json, 01~06 templates, 证据/ and 自动化脚本/
+  overview  Merge test results into reports/{project}/test-matrix.json and render test-overview.html (+ round 测试总览.html snapshot)
   explore   Explore a real site into a persisted feature map
   coverage  Analyze requirement/page/case coverage gaps from a feature map
   supplement Generate candidate supplemental test cases for coverage gaps
@@ -117,12 +148,46 @@ Run options:
   --results-dir <dir>      Run result store directory (default artifacts/runs)
   --batch-id <id>          Batch identifier stored in result/history summaries
   --run-id <id>            Explicit run identifier (default generated)
+  --round-dir <dir>        Round workspace directory (from \`autoqa workspace init\`); archives run artifacts into 证据/<runId>/ and updates reports/{project}/test-matrix.json
+  --reports-root <dir>     Reports workspace root used with --round-dir (default reports)
+  --round-label <label>    Round label stored in matrix executions (default 第{N}轮 from round meta)
+  --requirement <id>       Default requirement id for matrix mapping when the case has no req tag
+  --overview <yes|no>      After the run: yes renders test-overview.html + 测试总览.html; no updates JSON only; omitted asks on an interactive terminal (non-interactive defaults to no)
   --allow-caution          Allow risk=caution cases (requires --approval-id)
   --allow-destructive      Allow risk=destructive cases (requires --approval-id)
   --approval-id <id>       Approval identifier recorded in the result audit trail
   --approved-by <name>     Optional approver recorded with the approval id
   --no-monitor             Disable CDP network/console event monitoring
   --json                   Print the full test result JSON
+
+Workspace options (\`autoqa workspace init\`):
+  --project <name>         Project name (required); project-level directory is reports/{project}/
+  --feature <feature>      Feature name for the round directory (required)
+  --reports-root <dir>     Reports workspace root (default reports)
+  --round <n>              Explicit round number (default: max existing round for this feature + 1; existing rounds are never overwritten)
+  --date <YYYY-MM-DD>      Round date (default today, local time)
+  --author <name>          Author recorded in meta.json (default 未登记)
+  --origin <origin>        QA_TEST | DEV_SELFTEST | CI (default QA_TEST)
+  --env <env>              Target environment/URL recorded in meta.json
+  --commit <sha>           Optional commit recorded in meta.json
+  --no-templates           Do not create the 01~06 markdown templates
+  --json                   Print the workspace JSON
+
+Overview options (\`autoqa overview\`):
+  --project <name>         Project name; project directory is reports/{project}/
+  --out <dir>              Project directory override (like tester-bak build-overview.js --out)
+  --reports-root <dir>     Reports workspace root (default reports)
+  --matrix <file>          Merge a test-matrix.json (tester-bak/AutoQA schema; repeatable)
+  --cases <path>           Add Test DSL / case JSON files or directories as NOT_EXECUTED cases (repeatable)
+  --runs-dir <dir>         Ingest persisted AutoQA runs (result.json) into the matrix (repeatable)
+  --round-label <label>    Round label for ingested runs (default from --round meta or 第1轮)
+  --requirement <id>       Default requirement id for cases without req mapping
+  --round <dir>            Round directory; also write 测试总览.html delivery snapshot after rendering
+  --env <env>              Set matrix env when creating/updating
+  --ask                    Ask “是否生成测试总览？” before rendering (non-interactive terminal defaults to no; JSON data layer is always updated)
+  --no-render              Update test-matrix.json only, skip HTML rendering
+  --zentao-base-url <url>  Zentao base URL for bug links (default http://10.10.30.122:81)
+  --json                   Print the overview summary JSON
 
 Report options:
   --out <file>             HTML report output path (default report.html in the run directory)
@@ -272,6 +337,12 @@ async function main(argv: string[]): Promise<void> {
     case "report":
       await reportCommand(rest);
       return;
+    case "workspace":
+      await workspaceCommand(rest);
+      return;
+    case "overview":
+      await overviewCommand(rest);
+      return;
     case "explore":
       await exploreCommand(rest);
       return;
@@ -373,6 +444,11 @@ async function runCommand(args: string[]): Promise<void> {
       "results-dir": { type: "string" },
       "batch-id": { type: "string" },
       "run-id": { type: "string" },
+      "round-dir": { type: "string" },
+      "reports-root": { type: "string" },
+      "round-label": { type: "string" },
+      requirement: { type: "string" },
+      overview: { type: "string" },
       "allow-caution": { type: "boolean" },
       "allow-destructive": { type: "boolean" },
       "approval-id": { type: "string" },
@@ -391,10 +467,25 @@ async function runCommand(args: string[]): Promise<void> {
   if (parsed.values["approved-by"] !== undefined && parsed.values["approval-id"] === undefined) {
     throw new Error("--approved-by requires --approval-id");
   }
+  let overviewFlag: "yes" | "no" | undefined;
+  if (parsed.values.overview !== undefined) {
+    overviewFlag = parseOverviewChoice(parsed.values.overview);
+  }
+  let roundDir: string | undefined;
+  if (parsed.values["round-dir"] !== undefined) {
+    roundDir = path.resolve(process.cwd(), parsed.values["round-dir"]);
+    const roundStat = await stat(roundDir).catch(() => null);
+    if (roundStat === null || !roundStat.isDirectory()) {
+      throw new Error(
+        `Round directory not found: ${roundDir}. Initialize it first with "autoqa workspace init --project <name> --feature <feature>".`
+      );
+    }
+  }
   const filePath = path.resolve(process.cwd(), file);
   const raw: unknown = JSON.parse(await readFile(filePath, "utf8"));
   const testCase = validateTestCase(raw, filePath);
   const runId = parsed.values["run-id"] ?? createRunId(testCase.id);
+  const json = parsed.values.json === true;
 
   const preflightOptions: CasePreflightOptions = {};
   if (parsed.values["allow-caution"]) preflightOptions.allowCaution = true;
@@ -416,6 +507,21 @@ async function runCommand(args: string[]): Promise<void> {
   const batchId = parsed.values["batch-id"];
   if (batchId !== undefined) saveOptions.batchId = batchId;
 
+  const deliveryBase: Omit<RunDeliveryInput, "result" | "saved"> = {
+    json,
+    ...(roundDir !== undefined ? { roundDir } : {}),
+    ...(parsed.values["reports-root"] !== undefined
+      ? { reportsRoot: parsed.values["reports-root"] }
+      : {}),
+    ...(parsed.values["round-label"] !== undefined
+      ? { roundLabel: parsed.values["round-label"] }
+      : {}),
+    ...(parsed.values.requirement !== undefined
+      ? { requirementId: parsed.values.requirement }
+      : {}),
+    ...(overviewFlag !== undefined ? { overviewFlag } : {})
+  };
+
   // Preflight before creating the Ego runtime: blocked cases never start a
   // browser bridge process or a TaskSpace.
   const preflight = evaluateCasePreconditions(testCase, preflightOptions);
@@ -431,11 +537,13 @@ async function runCommand(args: string[]): Promise<void> {
       { runId }
     );
     const saved = await store.save(blocked, saveOptions);
-    if (parsed.values.json) {
+    if (json) {
+      await finalizeRunDelivery({ ...deliveryBase, result: blocked, saved });
       console.log(JSON.stringify(blocked, null, 2));
     } else {
       printResult(blocked);
       printSavedRun(saved);
+      await finalizeRunDelivery({ ...deliveryBase, result: blocked, saved });
     }
     process.exitCode = 1;
     return;
@@ -447,6 +555,8 @@ async function runCommand(args: string[]): Promise<void> {
     if (parsed.values["base-url"] !== undefined) options.baseUrl = parsed.values["base-url"];
     if (parsed.values["evidence-dir"] !== undefined) {
       options.evidenceDir = path.resolve(process.cwd(), parsed.values["evidence-dir"]);
+    } else if (roundDir !== undefined) {
+      options.evidenceDir = path.join(roundDir, "证据", safeDirectorySegment(runId, "run"));
     }
     if (parsed.values["mask-selector"] !== undefined) {
       options.maskSelectors = parsed.values["mask-selector"];
@@ -454,15 +564,101 @@ async function runCommand(args: string[]): Promise<void> {
     if (parsed.values["no-monitor"]) options.monitor = false;
     const result = await runCase(testCase, options);
     const saved = await store.save(result, saveOptions);
-    if (parsed.values.json) {
+    if (json) {
+      await finalizeRunDelivery({ ...deliveryBase, result, saved });
       console.log(JSON.stringify(result, null, 2));
     } else {
       printResult(result);
       printSavedRun(saved);
+      await finalizeRunDelivery({ ...deliveryBase, result, saved });
     }
     process.exitCode = result.status === "passed" ? 0 : 1;
   } finally {
     await runtime.close();
+  }
+}
+
+interface RunDeliveryInput {
+  result: TestResult;
+  saved: SavedRun;
+  roundDir?: string;
+  reportsRoot?: string;
+  roundLabel?: string;
+  requirementId?: string;
+  overviewFlag?: "yes" | "no";
+  json: boolean;
+}
+
+async function finalizeRunDelivery(input: RunDeliveryInput): Promise<void> {
+  const { result, saved, roundDir, json } = input;
+  if (roundDir === undefined) return;
+  const reportsRoot =
+    input.reportsRoot !== undefined
+      ? resolveReportsRoot(input.reportsRoot)
+      : path.dirname(roundDir);
+  let meta: RoundMeta | null = null;
+  try {
+    meta = await loadRoundMeta(roundDir);
+  } catch (cause) {
+    if (!json) {
+      console.warn(`Warning: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+  }
+  const parsedDir = parseRoundDirectoryName(path.basename(roundDir));
+  const project = meta?.project ?? result.project;
+  const roundLabel =
+    input.roundLabel ??
+    (meta !== null
+      ? roundLabelFromMeta(meta)
+      : parsedDir !== null
+        ? `第${parsedDir.round}轮`
+        : "第1轮");
+  const feature = meta?.feature ?? parsedDir?.feature;
+  const roundDate = meta?.date ?? parsedDir?.date;
+  const env = meta !== null && meta.env !== "未登记" ? meta.env : result.environment;
+  const projectDir = path.join(reportsRoot, safeDirectorySegment(project, "项目"));
+  const matrixPath = path.join(projectDir, PROJECT_MATRIX_FILE);
+  const matrix = existsSync(matrixPath)
+    ? await loadTestMatrixFile(matrixPath, { project })
+    : createEmptyTestMatrix(project, env);
+  const relRoundDir = toPosixRelative(process.cwd(), roundDir);
+  const ingest = await ingestRunsIntoMatrix(matrix, {
+    runsDir: saved.directory,
+    roundLabel,
+    roundDir: relRoundDir,
+    ...(feature !== undefined ? { feature } : {}),
+    ...(roundDate !== undefined ? { roundDate } : {}),
+    ...(input.requirementId !== undefined ? { requirementId: input.requirementId } : {})
+  });
+  const savedMatrixPath = await saveTestMatrixFile(matrixPath, ingest.matrix, new Date());
+  const archive = await archiveRunToRound(roundDir, saved.runId, [
+    saved.resultPath,
+    saved.evidenceIndexPath,
+    ...(saved.eventsPath !== undefined ? [saved.eventsPath] : [])
+  ]);
+  let decision: "yes" | "no" = input.overviewFlag ?? "no";
+  if (json) {
+    if (input.overviewFlag === "yes") {
+      await renderOverviewForProject({ project, projectDir, roundDir });
+    }
+    return;
+  }
+  console.log(`Round archive: ${archive.archiveDir} (${archive.files.length} file(s))`);
+  console.log(
+    `Test matrix: ${savedMatrixPath} (+${ingest.addedExecutions} execution(s), +${ingest.addedCases} case(s))`
+  );
+  for (const warning of ingest.warnings) console.log(`Warning: ${warning}`);
+  if (input.overviewFlag === undefined) {
+    decision = await askOverviewQuestion({ isTTY: process.stdin.isTTY === true });
+  }
+  if (decision === "yes") {
+    const overview = await renderOverviewForProject({ project, projectDir, roundDir });
+    printOverviewResult(overview);
+  } else {
+    console.log(
+      `Test overview: not rendered (test-matrix.json updated incrementally: ${savedMatrixPath})`
+    );
+    console.log(`  To generate: autoqa overview --project "${project}" --round "${roundDir}"`);
   }
 }
 
@@ -609,6 +805,419 @@ async function reportCommand(args: string[]): Promise<void> {
   if (result.diagnosis) {
     console.log(`Diagnosis: [${result.diagnosis.category}] ${result.diagnosis.summary}`);
   }
+}
+
+async function workspaceCommand(args: string[]): Promise<void> {
+  const [subcommand, ...rest] = args;
+  if (
+    subcommand === undefined ||
+    subcommand === "-h" ||
+    subcommand === "--help" ||
+    subcommand === "help"
+  ) {
+    console.log(USAGE);
+    return;
+  }
+  if (subcommand !== "init") {
+    throw new Error(`Unknown workspace subcommand: ${subcommand} (supported: init)`);
+  }
+  const parsed = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    options: {
+      project: { type: "string" },
+      feature: { type: "string" },
+      "reports-root": { type: "string" },
+      round: { type: "string" },
+      date: { type: "string" },
+      author: { type: "string" },
+      origin: { type: "string" },
+      env: { type: "string" },
+      commit: { type: "string" },
+      "no-templates": { type: "boolean" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" }
+    }
+  });
+  if (parsed.values.help) {
+    console.log(USAGE);
+    return;
+  }
+  if (parsed.positionals.length > 0) {
+    throw new Error(`Unexpected argument: ${parsed.positionals[0]}`);
+  }
+  if (parsed.values.project === undefined || parsed.values.project.trim().length === 0) {
+    throw new Error("workspace init requires --project <name>");
+  }
+  if (parsed.values.feature === undefined || parsed.values.feature.trim().length === 0) {
+    throw new Error("workspace init requires --feature <feature>");
+  }
+  const options: InitReportRoundOptions = {
+    project: parsed.values.project,
+    feature: parsed.values.feature
+  };
+  if (parsed.values["reports-root"] !== undefined) {
+    options.reportsRoot = path.resolve(process.cwd(), parsed.values["reports-root"]);
+  }
+  if (parsed.values.round !== undefined) {
+    options.round = parseInteger(parsed.values.round, "round", 1);
+  }
+  if (parsed.values.date !== undefined) options.date = parsed.values.date;
+  if (parsed.values.author !== undefined) options.author = parsed.values.author;
+  if (parsed.values.origin !== undefined) options.origin = parsed.values.origin;
+  if (parsed.values.env !== undefined) options.env = parsed.values.env;
+  if (parsed.values.commit !== undefined) options.commit = parsed.values.commit;
+  if (parsed.values["no-templates"]) options.createTemplates = false;
+
+  const workspace = await initReportRound(options);
+  if (parsed.values.json) {
+    console.log(JSON.stringify(workspace, null, 2));
+    return;
+  }
+  console.log(`Round workspace: ${workspace.roundDir}`);
+  console.log(`Project dir: ${workspace.projectDir}`);
+  console.log(`meta.json: ${workspace.metaPath}`);
+  console.log(
+    `Meta: project=${workspace.meta.project} feature=${workspace.meta.feature} round=${workspace.meta.round} date=${workspace.meta.date} author=${workspace.meta.author} origin=${workspace.meta.origin}`
+  );
+  console.log(`Templates: ${workspace.templateFiles.length} file(s)`);
+  console.log(`Evidence dir: ${workspace.evidenceDir}`);
+  console.log(`Scripts dir: ${workspace.scriptsDir}`);
+  console.log("Next:");
+  console.log(`  autoqa run <case.json> --round-dir "${workspace.roundDir}"`);
+  console.log(
+    `  autoqa overview --project "${workspace.meta.project}" --round "${workspace.roundDir}"`
+  );
+}
+
+async function overviewCommand(args: string[]): Promise<void> {
+  const parsed = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      "reports-root": { type: "string" },
+      project: { type: "string" },
+      out: { type: "string" },
+      matrix: { type: "string", multiple: true },
+      cases: { type: "string", multiple: true },
+      "runs-dir": { type: "string", multiple: true },
+      "round-label": { type: "string" },
+      round: { type: "string" },
+      requirement: { type: "string" },
+      env: { type: "string" },
+      ask: { type: "boolean" },
+      "no-render": { type: "boolean" },
+      "zentao-base-url": { type: "string" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" }
+    }
+  });
+  if (parsed.values.help) {
+    console.log(USAGE);
+    return;
+  }
+  if (parsed.positionals.length > 0) {
+    throw new Error(`Unexpected argument: ${parsed.positionals[0]}`);
+  }
+  const json = parsed.values.json === true;
+  const reportsRoot = resolveReportsRoot(
+    parsed.values["reports-root"] !== undefined
+      ? path.resolve(process.cwd(), parsed.values["reports-root"])
+      : undefined
+  );
+  let project = parsed.values.project?.trim();
+  let projectDir: string;
+  if (parsed.values.out !== undefined) {
+    projectDir = path.resolve(process.cwd(), parsed.values.out);
+    if (project === undefined || project.length === 0) project = path.basename(projectDir);
+  } else {
+    if (project === undefined || project.length === 0) {
+      throw new Error("overview requires --project <name> or --out <dir>");
+    }
+    projectDir = path.join(reportsRoot, safeDirectorySegment(project, "项目"));
+  }
+  if (project === undefined || project.length === 0) {
+    throw new Error("overview requires a project name");
+  }
+
+  const now = new Date();
+  const matrixPath = path.join(projectDir, PROJECT_MATRIX_FILE);
+  const matrixExists = existsSync(matrixPath);
+  const matrixFiles = parsed.values.matrix ?? [];
+  const casePaths = parsed.values.cases ?? [];
+  const runsDirs = parsed.values["runs-dir"] ?? [];
+  const hasSources = matrixFiles.length > 0 || casePaths.length > 0 || runsDirs.length > 0;
+  if (!matrixExists && !hasSources) {
+    throw new Error(
+      `Test matrix not found: ${matrixPath}. Provide --matrix <file>, --cases <path> or --runs-dir <dir> to build it.`
+    );
+  }
+
+  let matrix: TestMatrix = matrixExists
+    ? await loadTestMatrixFile(matrixPath, { project })
+    : createEmptyTestMatrix(project, parsed.values.env ?? "", now);
+  if (matrix.project !== project) {
+    if (parsed.values.project === undefined && parsed.values.out !== undefined) {
+      project = matrix.project;
+    } else {
+      throw new Error(
+        `Test matrix project mismatch: ${matrixPath} belongs to "${matrix.project}", expected "${project}"`
+      );
+    }
+  }
+  let matrixDirty = !matrixExists;
+  if (parsed.values.env !== undefined && matrix.env !== parsed.values.env) {
+    matrix.env = parsed.values.env;
+    matrixDirty = true;
+  }
+
+  let roundDir: string | undefined;
+  if (parsed.values.round !== undefined) {
+    roundDir = path.resolve(process.cwd(), parsed.values.round);
+  }
+  const warnings: string[] = [];
+  let roundMeta: RoundMeta | null = null;
+  if (roundDir !== undefined && existsSync(roundDir)) {
+    try {
+      roundMeta = await loadRoundMeta(roundDir);
+    } catch (cause) {
+      warnings.push(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+  const parsedRoundDir = roundDir !== undefined
+    ? parseRoundDirectoryName(path.basename(roundDir))
+    : null;
+  const roundLabel =
+    parsed.values["round-label"] ??
+    (roundMeta !== null
+      ? roundLabelFromMeta(roundMeta)
+      : parsedRoundDir !== null
+        ? `第${parsedRoundDir.round}轮`
+        : "第1轮");
+  const roundDate = roundMeta?.date ?? parsedRoundDir?.date;
+  const roundFeature = roundMeta?.feature ?? parsedRoundDir?.feature;
+
+  interface OverviewSourceSummary {
+    kind: "matrix" | "cases" | "runs";
+    source: string;
+    addedCases: number;
+    addedExecutions: number;
+    warnings: string[];
+  }
+  const sources: OverviewSourceSummary[] = [];
+  let addedCases = 0;
+  let addedExecutions = 0;
+
+  for (const file of matrixFiles) {
+    const resolved = path.resolve(process.cwd(), file);
+    const incoming = await loadTestMatrixFile(resolved, { project });
+    const beforeCases = matrix.cases.length;
+    const beforeExecutions = matrixTotalExecutions(matrix);
+    matrix = mergeTestMatrices(matrix, incoming, { now });
+    const deltaCases = matrix.cases.length - beforeCases;
+    const deltaExecutions = matrixTotalExecutions(matrix) - beforeExecutions;
+    addedCases += deltaCases;
+    addedExecutions += deltaExecutions;
+    matrixDirty = true;
+    sources.push({
+      kind: "matrix",
+      source: resolved,
+      addedCases: deltaCases,
+      addedExecutions: deltaExecutions,
+      warnings: []
+    });
+  }
+
+  for (const casePath of casePaths) {
+    const resolved = path.resolve(process.cwd(), casePath);
+    const ingest = await ingestCasesIntoMatrix(matrix, {
+      casePaths: [resolved],
+      roundLabel,
+      now,
+      ...(parsed.values.requirement !== undefined
+        ? { requirementId: parsed.values.requirement }
+        : {})
+    });
+    matrix = ingest.matrix;
+    addedCases += ingest.addedCases;
+    addedExecutions += ingest.addedExecutions;
+    warnings.push(...ingest.warnings);
+    matrixDirty = true;
+    sources.push({
+      kind: "cases",
+      source: resolved,
+      addedCases: ingest.addedCases,
+      addedExecutions: ingest.addedExecutions,
+      warnings: ingest.warnings
+    });
+  }
+
+  for (const runsDir of runsDirs) {
+    const resolved = path.resolve(process.cwd(), runsDir);
+    const ingest = await ingestRunsIntoMatrix(matrix, {
+      runsDir: resolved,
+      roundLabel,
+      now,
+      ...(roundFeature !== undefined ? { feature: roundFeature } : {}),
+      ...(roundDir !== undefined
+        ? { roundDir: toPosixRelative(process.cwd(), roundDir) }
+        : {}),
+      ...(roundDate !== undefined ? { roundDate } : {}),
+      ...(parsed.values.requirement !== undefined
+        ? { requirementId: parsed.values.requirement }
+        : {})
+    });
+    matrix = ingest.matrix;
+    addedCases += ingest.addedCases;
+    addedExecutions += ingest.addedExecutions;
+    warnings.push(...ingest.warnings);
+    matrixDirty = true;
+    sources.push({
+      kind: "runs",
+      source: resolved,
+      addedCases: ingest.addedCases,
+      addedExecutions: ingest.addedExecutions,
+      warnings: ingest.warnings
+    });
+  }
+
+  const matrixWritten = matrixDirty || !matrixExists;
+  if (matrixWritten) {
+    await saveTestMatrixFile(matrixPath, matrix, now);
+  }
+  const stats = computeTestMatrixStats(matrix);
+
+  let rendered = false;
+  let overviewResult: ProjectOverviewResult | undefined;
+  if (!parsed.values["no-render"]) {
+    let decision: "yes" | "no" = "yes";
+    if (parsed.values.ask) {
+      decision = json
+        ? "no"
+        : await askOverviewQuestion({ isTTY: process.stdin.isTTY === true });
+    }
+    if (decision === "yes") {
+      overviewResult = await renderOverviewForProject({
+        project,
+        projectDir,
+        ...(roundDir !== undefined ? { roundDir } : {}),
+        ...(parsed.values["zentao-base-url"] !== undefined
+          ? { zentaoBaseUrl: parsed.values["zentao-base-url"] }
+          : {})
+      });
+      rendered = true;
+    }
+  }
+
+  const allWarnings = [...warnings, ...(overviewResult?.warnings ?? [])];
+  const summary = {
+    project,
+    projectDir,
+    matrixPath,
+    matrixWritten,
+    rendered,
+    ...(overviewResult !== undefined
+      ? {
+          htmlPath: overviewResult.htmlPath,
+          ...(overviewResult.snapshotPath !== undefined
+            ? { snapshotPath: overviewResult.snapshotPath }
+            : {})
+        }
+      : {}),
+    addedCases,
+    addedExecutions,
+    stats,
+    sources,
+    warnings: allWarnings
+  };
+  if (json) {
+    console.log(JSON.stringify(summary, null, 2));
+    return;
+  }
+  printOverviewSummary(summary, overviewResult);
+}
+
+interface OverviewSummary {
+  project: string;
+  projectDir: string;
+  matrixPath: string;
+  matrixWritten: boolean;
+  rendered: boolean;
+  htmlPath?: string;
+  snapshotPath?: string;
+  addedCases: number;
+  addedExecutions: number;
+  stats: TestMatrixStats;
+  sources: Array<{
+    kind: "matrix" | "cases" | "runs";
+    source: string;
+    addedCases: number;
+    addedExecutions: number;
+    warnings: string[];
+  }>;
+  warnings: string[];
+}
+
+function printOverviewSummary(
+  summary: OverviewSummary,
+  overviewResult: ProjectOverviewResult | undefined
+): void {
+  console.log(`Test matrix: ${summary.matrixPath} (${summary.matrixWritten ? "updated" : "unchanged"})`);
+  const stats = summary.stats;
+  console.log(
+    `Counts: requirements=${stats.coveredRequirements}/${stats.requirements} cases=${stats.totalCases} executed=${stats.executedCases} notExecuted=${stats.notExecutedCases} executionRate=${stats.executionRateLabel}% lastPass=${stats.lastPass} bugs=${stats.bugs} (open=${stats.openBugs}, fixed=${stats.fixedBugs})`
+  );
+  if (summary.sources.length > 0) {
+    console.log(
+      `Sources: ${summary.sources.map((source) => `${source.kind}(${source.source}) +${source.addedCases} case(s)/+${source.addedExecutions} execution(s)`).join("; ")}`
+    );
+  }
+  for (const warning of summary.warnings) console.log(`Warning: ${warning}`);
+  if (overviewResult !== undefined) {
+    printOverviewResult(overviewResult);
+  } else {
+    console.log(
+      `Test overview: not rendered (test-matrix.json updated: ${summary.matrixPath})`
+    );
+    console.log(`  To generate: autoqa overview --project "${summary.project}"`);
+  }
+}
+
+function matrixTotalExecutions(matrix: TestMatrix): number {
+  return matrix.cases.reduce((sum, caseItem) => sum + caseItem.executions.length, 0);
+}
+
+function toPosixRelative(from: string, target: string): string {
+  const rel = path.relative(from, target).replace(/\\/g, "/");
+  return rel.startsWith("..") ? target.replace(/\\/g, "/") : rel;
+}
+
+async function renderOverviewForProject(params: {
+  project: string;
+  projectDir: string;
+  roundDir?: string;
+  zentaoBaseUrl?: string;
+}): Promise<ProjectOverviewResult> {
+  const matrixPath = path.join(params.projectDir, PROJECT_MATRIX_FILE);
+  const dataSourceLabel = toPosixRelative(process.cwd(), matrixPath);
+  const roundArg = params.roundDir !== undefined ? ` --round "${params.roundDir}"` : "";
+  const renderCommand = `autoqa overview --project=${params.project}${roundArg}`;
+  return renderProjectOverview({
+    project: params.project,
+    projectDir: params.projectDir,
+    dataSourceLabel,
+    renderCommand,
+    ...(params.roundDir !== undefined ? { roundDir: params.roundDir } : {}),
+    ...(params.zentaoBaseUrl !== undefined ? { zentaoBaseUrl: params.zentaoBaseUrl } : {})
+  });
+}
+
+function printOverviewResult(result: ProjectOverviewResult): void {
+  console.log(`Test overview: ${result.htmlPath}`);
+  if (result.snapshotPath !== undefined) {
+    console.log(`Round snapshot: ${result.snapshotPath}`);
+  }
+  for (const warning of result.warnings) console.log(`Warning: ${warning}`);
 }
 
 interface CoverageCliValues {

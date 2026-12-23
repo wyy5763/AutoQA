@@ -67,7 +67,7 @@ src/
   secrets/       # ${ENV} secret resolution and redaction
   policies/      # risk policy and approval decisions
   storage/       # run result, events, evidence-index and history persistence
-  reporting/     # self-contained HTML report renderer
+  reporting/     # self-contained HTML run report + reports/ workspace, test-matrix merge and test-overview renderer
   events/        # TestEvent model, event bus, CDP inspector/collector session
   network/       # network request/response/failure collector
   console/       # console message / uncaught exception collector
@@ -110,7 +110,7 @@ examples/
   explorer-smoke.ts # live P2 exploration against a multi-page fixture
   explorer-site/ # multi-page fixture site + local server helper
 tests/           # unit tests + live Ego tests (auto-skip when Ego is absent)
-docs/            # architecture, DSL, coverage, migration notes
+docs/            # architecture, DSL, coverage, report workspace, migration notes
 ```
 
 ## Requirements
@@ -187,6 +187,25 @@ npm run cli -- run examples/p1-smoke/case.json \
 # Render a self-contained HTML report from a persisted run directory or result.json
 npm run cli -- report artifacts/runs/autoqa/<run-id>
 npm run cli -- report artifacts/runs/autoqa/<run-id>/result.json --out artifacts/reports/<run-id>.html
+
+# Report workspace (tester-bak compatible): create reports/{date}-{feature}-第{N}轮/
+# with meta.json, 01~06 templates, 证据/ and 自动化脚本/ (round auto = max+1, never overwritten)
+npm run cli -- workspace init \
+  --project 习思三期 --feature 登录 --env https://test.example --author 张三
+
+# Run a case into that round: archives 证据/<runId>/, updates reports/{project}/test-matrix.json,
+# then asks “是否生成测试总览？” (--overview yes|no for non-interactive; default no still updates JSON)
+npm run cli -- run cases/TC-LOGIN-01.json \
+  --round-dir "reports/2026-12-23-登录-第1轮" --requirement R-1
+
+# Merge matrices / runs / unexecuted case files and render the overview.
+# Writes reports/{project}/test-matrix.json + test-overview.html and, with --round,
+# the round snapshot <round>/测试总览.html. --ask prompts; --no-render updates JSON only.
+npm run cli -- overview \
+  --project 习思三期 \
+  --matrix ../tester-bak/reports/习思三期/test-matrix.json \
+  --round "reports/2026-12-23-登录-第1轮"
+npm run cli -- overview --project 习思三期 --runs-dir artifacts/runs --cases cases/
 
 # Analyze coverage gaps between feature map, requirements and cases (tester-bak
 # test-matrix.json / page-baseline.json are accepted directly)
@@ -370,6 +389,18 @@ See [docs/test-case-dsl.md](docs/test-case-dsl.md) for the full DSL v0.3 referen
 
 See [docs/coverage.md](docs/coverage.md) for the full data model, options and matching rules.
 
+## Report workspace and test overview (tester-bak compatible)
+
+`src/reporting/` also provides the tester-bak delivery workspace:
+
+- `autoqa workspace init --project <name> --feature <feature>` creates `reports/{YYYY-MM-DD}-{feature}-第{N}轮/` (auto `max+1`, never overwrites) with `meta.json` (`project/feature/round/date/author/origin/createdAt/commit/env/artifactVersion`, `author` defaults to `未登记`), `01`~`06` markdown templates, `证据/` and `自动化脚本/`, plus the project folder `reports/{project}/`.
+- `autoqa run <case.json> --round-dir <dir>` archives `result.json`/`evidence-index.json`/`events.json` into `<roundDir>/证据/<runId>/`, incrementally updates `reports/{project}/test-matrix.json` (execution `round/date/time` from real timestamps, minute precision, nothing fabricated) and asks **“是否生成测试总览？”**. `--overview yes|no` controls non-interactive runs; answering no (the non-interactive default) still maintains the JSON data layer.
+- `autoqa overview --project <name>` loads/merges `reports/{project}/test-matrix.json` from `--matrix <file>` (tester-bak or AutoQA schema, repeatable, idempotent), `--runs-dir <dir>` (persisted AutoQA runs) and `--cases <path>` (Test DSL cases added as `NOT_EXECUTED`), then renders `reports/{project}/test-overview.html` and, with `--round <dir>`, the round snapshot `<roundDir>/测试总览.html`. `--ask` asks before rendering; `--no-render` updates JSON only; `--json` prints a summary.
+- `test-matrix.json` is the project-level SSOT with `requirements → cases → executions[] → bugs`; unexecuted cases always remain visible (`executions: []`, `lastResult: "NOT_EXECUTED"`), cases missing a requirement are placed under `UNMAPPED` (`未映射需求`), and inferred requirement placeholders never overwrite real titles. Bug lifecycle uses the six tester-bak states (`OPEN_CANDIDATE`/`SUBMITTED`/`FIXED_VERIFIED`/`NOT_FIXED`/`CLOSED_NOT_BUG`/`WONT_FIX`) with Zentao links or a `未提交` badge.
+- The self-contained HTML matches tester-bak `build-overview.js --render`: stat cards (需求覆盖/用例总数/已执行/未执行/执行率/末轮通过/缺陷), filters including **仅未执行**, expand/collapse tree, round chips, last execution time, bug badges and escaping.
+
+See [docs/report-workspace.md](docs/report-workspace.md) for the full layout, options, schema, real-data drill (习思三期: 287 cases / 217 executed / 70 unexecuted / 75.6%) and tester-bak comparison.
+
 ## Current implementation status
 
 - [x] Initial architecture and project conventions
@@ -395,10 +426,11 @@ See [docs/coverage.md](docs/coverage.md) for the full data model, options and ma
 - [x] P5.3 Coverage trust and auditability (typed mappings with review status/evidence, trust policy and generalized-label protection, unified execution records + `ExecutionRecordStore`, five trusted metrics with fixed denominators, formal-stat gating, mapping review queue, execution evidence chain, self-contained HTML report)
 - [x] P5.3.1 Trust hardening (conservative default trust policy with explicit legacy opt-in, higher step/assertion threshold, non-overwriting Run Store history with idempotent saves and duplicate visibility, broader generic/table-label protection, real tester-bak 习思三期 migration audit via `audit:p531` / `tests/real-project-coverage.test.ts`)
 - [x] P5.3.2 Coverage audit hardening (atomic Run Store writes/concurrency/corruption diagnostics, coverage audit report layer with four-state conclusion and details/evidence/anomalies, real-project audit CLI with missing-data failure and baseline comparison, seeded mapping sampling + human annotation accuracy, execution history integrity/migration with dry-run/backup/quarantine/idempotency/post-integrity, CI TAP summaries with explicit real-audit and Ego Live status)
+- [x] Report workspace and test overview (tester-bak-compatible `reports/` round folders, `meta.json`, `test-matrix.json` incremental merge, `test-overview.html` + round `测试总览.html`, unexecuted-case visibility, post-run overview prompt, `workspace init` / `overview` CLI)
 - [ ] Agent orchestration (P6–P8: judgment integration, six-stage workflow, knowledge base)
 
 ## Safety and correctness
 
 Do not run destructive actions against production systems. Mark test cases with an explicit environment and risk level; caution/destructive cases are blocked unless explicitly opted in with an approval id. Secrets are injected through environment variables, resolved before execution, and masked from results, events and snapshot evidence.
 
-See [docs/architecture.md](docs/architecture.md), [docs/test-case-dsl.md](docs/test-case-dsl.md) and [docs/coverage.md](docs/coverage.md).
+See [docs/architecture.md](docs/architecture.md), [docs/test-case-dsl.md](docs/test-case-dsl.md), [docs/coverage.md](docs/coverage.md) and [docs/report-workspace.md](docs/report-workspace.md).
