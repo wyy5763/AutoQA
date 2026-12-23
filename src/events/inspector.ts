@@ -17,10 +17,32 @@ export interface InspectorSessionOptions {
   monitor?: boolean;
 }
 
+export interface EventCollectionWindow {
+  startedAt: Date;
+  finishedAt: Date;
+  /** Clock-skew tolerance around the step window. Default: 1000ms. */
+  toleranceMs?: number;
+}
+
+/** Tolerance around a step window when attributing events to that step. */
+export const DEFAULT_STEP_ATTRIBUTION_TOLERANCE_MS = 1_000;
+
+function isWithinStepWindow(timestamp: string, window: EventCollectionWindow): boolean {
+  const at = Date.parse(timestamp);
+  if (!Number.isFinite(at)) return false;
+  const tolerance = window.toleranceMs ?? DEFAULT_STEP_ATTRIBUTION_TOLERANCE_MS;
+  return (
+    at >= window.startedAt.getTime() - tolerance &&
+    at <= window.finishedAt.getTime() + tolerance
+  );
+}
+
 /**
  * Drains Ego Page CDP event buffers and normalizes them into TestEvents.
- * Events are redacted, optionally published to an EventBus, and linked to the
- * currently executing step.
+ * Events are redacted, optionally published to an EventBus, and attributed to
+ * a step only when their timestamp falls inside that step's collection window;
+ * events that cannot be attributed keep `stepId` unset so diagnosis can use
+ * time-window and page-label correlation instead of a guessed step.
  */
 export class InspectorSession {
   private readonly monitor: boolean;
@@ -73,8 +95,13 @@ export class InspectorSession {
     }
   }
 
-  /** Collects buffered events from every attached page. */
-  async collect(stepId?: string): Promise<TestEvent[]> {
+  /**
+   * Collects buffered events from every attached page.
+   * When `stepId` and `window` are provided, events whose own timestamp falls
+   * outside the window are kept as unassigned (`stepId` omitted) instead of
+   * being labelled with the step that happened to be draining the buffer.
+   */
+  async collect(stepId?: string, window?: EventCollectionWindow): Promise<TestEvent[]> {
     if (!this.monitor) return [];
     const fresh: TestEvent[] = [];
     for (const { page, label } of this.pages) {
@@ -111,7 +138,19 @@ export class InspectorSession {
           ...this.console.handle(rawEvent, context)
         ];
         for (const draft of drafts) {
-          const event = redactUnknown(draft, this.options.redact);
+          const redacted = redactUnknown(draft, this.options.redact);
+          // Attribution gate: a buffered event may have occurred in an earlier
+          // step and only become readable after the current step finishes.
+          const attributed =
+            stepId !== undefined &&
+            window !== undefined &&
+            redacted.stepId === stepId &&
+            !isWithinStepWindow(redacted.timestamp, window);
+          let event = redacted;
+          if (attributed) {
+            const { stepId: _omitted, ...rest } = redacted;
+            event = rest;
+          }
           this.collected.push(event);
           this.bus.publish(event);
           this.options.onEvent?.(event);

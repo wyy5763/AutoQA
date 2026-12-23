@@ -196,15 +196,17 @@ test("preflight checks risk and secrets without a runtime and builds blocked res
 });
 
 test("runner collects redacted browser events per step and diagnoses failed assertions", async () => {
-  let drained = false;
+  const baseWallTime = Date.now() / 1000;
+  let drainCalls = 0;
   const page = createPage({
     async getText() {
       return "dashboard token=s3cr3t-value";
     },
     async startMonitoring() {},
     async events() {
-      if (drained) return [];
-      drained = true;
+      // Call #1 is the pre-step leftover drain; return events after S1.
+      drainCalls += 1;
+      if (drainCalls !== 2) return [];
       return [
         {
           method: "Network.requestWillBeSent",
@@ -212,7 +214,7 @@ test("runner collects redacted browser events per step and diagnoses failed asse
             requestId: "r1",
             type: "Fetch",
             timestamp: 10,
-            wallTime: 1700000000,
+            wallTime: baseWallTime,
             request: { url: "http://fixture/api/fail?token=s3cr3t-value", method: "GET" }
           }
         },
@@ -313,4 +315,55 @@ test("runner records step page labels and keeps unrelated step errors secondary"
   assert.ok(pageError, "expected page.error event");
   assert.deepEqual(result.diagnosis?.secondaryEventIds, [pageError.id]);
   assert.ok((result.diagnosis?.secondaryIssues ?? []).some((issue) => /earlier noise/.test(issue)));
+});
+
+test("late-arriving async error from S1 is not attributed to S2 or its diagnosis", async () => {
+  const fixedNow = () => new Date("2026-01-02T03:04:10.000Z");
+  let drainCalls = 0;
+  const page = createPage({
+    async click() {
+      throw new Error("locator not found: css=#gone");
+    },
+    async startMonitoring() {},
+    async events() {
+      drainCalls += 1;
+      // Calls: #1 pre-S1, #2 post-S1, #3 pre-S2, #4 post-S2, #5 finally.
+      // The async exception from S1 only becomes readable in the post-S2 drain.
+      if (drainCalls !== 4) return [];
+      return [
+        {
+          method: "Runtime.exceptionThrown",
+          params: {
+            timestamp: Date.parse("2026-01-02T03:04:05.000Z"),
+            exceptionDetails: {
+              text: "Uncaught",
+              url: "http://fixture/dashboard.html",
+              exception: { type: "object", subtype: "error", description: "Error: async from S1" }
+            }
+          }
+        }
+      ];
+    }
+  });
+  const { runtime } = createRuntime(page);
+  const testCase: TestCase = {
+    ...baseCase,
+    steps: [
+      { id: "S1", action: "goto", value: "/" },
+      { id: "S2", action: "click", target: "css=#gone" }
+    ],
+    assertions: [{ type: "text", expected: "dashboard" }]
+  };
+  const result = await runCase(testCase, { runtime, now: fixedNow });
+  assert.equal(result.status, "failed");
+  const pageError = result.events?.find((event) => event.type === "page.error");
+  assert.ok(pageError, "expected late async page.error to be collected");
+  assert.equal(pageError.stepId, undefined, "late S1 event must not be tagged as S2");
+  assert.equal(result.steps[1]?.status, "failed");
+  assert.equal(result.steps[1]?.pageLabel, "p1");
+  assert.equal(result.diagnosis?.category, "locator_failure");
+  assert.equal(result.diagnosis?.confidence, "high");
+  assert.deepEqual(result.diagnosis?.relatedEventIds, []);
+  assert.deepEqual(result.diagnosis?.secondaryEventIds, [pageError.id]);
+  assert.ok((result.diagnosis?.secondaryIssues ?? []).some((issue) => /async from S1/.test(issue)));
 });

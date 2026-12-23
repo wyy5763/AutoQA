@@ -143,7 +143,14 @@ export class NetworkCollector {
     const method = pending?.method ?? "GET";
     const resourceType = asString(params.type) ?? pending?.resourceType;
     const errorText = asString(params.errorText) ?? "Network request failed";
-    const durationMs = this.durationSince(pending, asNumber(params.timestamp));
+    const endTimestamp = asNumber(params.timestamp);
+    const durationMs = this.durationSince(pending, endTimestamp);
+    // Prefer the original CDP wall-clock time (request wallTime + duration)
+    // over collection time so step-window attribution stays accurate.
+    const timestampMs =
+      pending?.wallTimeMs !== undefined && durationMs !== undefined
+        ? pending.wallTimeMs + durationMs
+        : this.now().getTime();
     const metadata: Record<string, unknown> = {};
     if (requestId) metadata.requestId = requestId;
     if (context.pageLabel) metadata.pageLabel = context.pageLabel;
@@ -151,7 +158,7 @@ export class NetworkCollector {
     if (requestId) this.pending.delete(pendingKey(context, requestId));
     return [
       createTestEvent(this.clock.nextId(), context, "network.failed", {
-        timestamp: this.now().toISOString(),
+        timestamp: new Date(timestampMs).toISOString(),
         ...(url !== undefined ? { url } : {}),
         method,
         message: errorText,

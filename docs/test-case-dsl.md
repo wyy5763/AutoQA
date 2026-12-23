@@ -138,6 +138,8 @@ Non-passed results include a deterministic `diagnosis`:
 
 Events are correlated with the failed step id, the active page label (`StepResult.pageLabel`) and the failed step's time window; events from other steps or pages are reported as secondary issues instead of overriding a direct locator/timeout failure. Assertion failures are case-level and consider events from the page being asserted.
 
+Step attribution is timestamp-based: the runner drains leftover events before each step (keeping them unassigned), then collects events after the step with the step's time window; events whose own timestamp falls outside the window (for example an async JS error from S1 that only becomes readable during S2) keep `stepId` unset instead of being labelled S2. `network.failed` events use the request's CDP wall-clock time plus duration when available.
+
 Options that affect artifacts: `maskSelectors` (CLI `--mask-selector`, repeatable) adds CSS selectors masked in screenshots; `runId` and `batchId` (CLI `--run-id`, `--batch-id`) are recorded in results and history.
 
 ## Risk policy

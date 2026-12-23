@@ -132,6 +132,7 @@ test("network collector normalizes request, response, failure and cancellation e
   assert.equal(failed3.url, "http://127.0.0.1:1/refused");
   assert.equal(failed3.message, "net::ERR_CONNECTION_REFUSED");
   assert.equal(failed3.durationMs, 200);
+  assert.equal(failed3.timestamp, new Date(1700000002200).toISOString());
   assert.equal(failed3.metadata?.canceled, undefined);
   assert.equal(request3.url, "http://127.0.0.1:1/refused");
 
@@ -340,6 +341,66 @@ test("console collector maps console levels and uncaught exceptions", () => {
   assert.match(pageError.message ?? "", /Error: probe-uncaught/);
   assert.equal(pageError.url, "http://fixture/events.html");
   assert.equal(pageError.metadata?.text, "Uncaught");
+});
+
+test("inspector attributes events to a step only inside the step window", async () => {
+  const insideTimestamp = Date.parse("2026-01-02T03:04:10.500Z");
+  const leftoverTimestamp = Date.parse("2026-01-02T03:03:00.000Z");
+  let reads = 0;
+  const page: EgoPageAdapter = {
+    async goto() {},
+    async snapshot() { return ""; },
+    async getText() { return ""; },
+    async click() {},
+    async fill() {},
+    async isVisible() { return false; },
+    async count() { return 0; },
+    async currentUrl() { return ""; },
+    async screenshot() {},
+    async startMonitoring() {},
+    async events() {
+      reads += 1;
+      if (reads !== 1) return [];
+      return [
+        {
+          method: "Runtime.exceptionThrown",
+          params: {
+            timestamp: insideTimestamp,
+            exceptionDetails: {
+              text: "Uncaught",
+              exception: { type: "object", subtype: "error", description: "Error: inside step" }
+            }
+          }
+        },
+        {
+          method: "Runtime.exceptionThrown",
+          params: {
+            timestamp: leftoverTimestamp,
+            exceptionDetails: {
+              text: "Uncaught",
+              exception: { type: "object", subtype: "error", description: "Error: leftover from S1" }
+            }
+          }
+        }
+      ];
+    }
+  };
+  const inspector = new InspectorSession({
+    runId: "run-window",
+    caseId: "CASE-WINDOW",
+    redact: createRedactor([]),
+    now: makeClock().now
+  });
+  await inspector.attachPage(page, "p1");
+  const fresh = await inspector.collect("S2", {
+    startedAt: new Date("2026-01-02T03:04:10.000Z"),
+    finishedAt: new Date("2026-01-02T03:04:11.000Z")
+  });
+  assert.equal(fresh.length, 2);
+  assert.equal(fresh[0]?.stepId, "S2");
+  assert.match(fresh[0]?.message ?? "", /inside step/);
+  assert.equal(fresh[1]?.stepId, undefined);
+  assert.match(fresh[1]?.message ?? "", /leftover from S1/);
 });
 
 test("inspector drains page events once, normalizes and redacts them", async () => {

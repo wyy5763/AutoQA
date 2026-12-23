@@ -265,6 +265,13 @@ export async function runCase(input: TestCase, options: RunnerOptions): Promise<
 
     for (const step of resolvedCase.steps) {
       throwIfAborted(options.signal);
+      // Drain leftovers before the step starts: events still sitting in the
+      // buffer belong to earlier activity and must not inherit this step's id.
+      try {
+        await inspector.collect();
+      } catch {
+        // Monitoring failures must not break test execution.
+      }
       const stepStart = now();
       emit("step:start", step);
       const maxAttempts = step.retry?.maxAttempts ?? 1;
@@ -295,14 +302,16 @@ export async function runCase(input: TestCase, options: RunnerOptions): Promise<
         }
       }
 
-      // Collect page events for this step before recording the outcome or throwing.
+      // Collect page events for this step before recording the outcome or
+      // throwing. The step window lets the inspector leave late/leftover
+      // events unassigned when their timestamps fall outside the step.
+      const finished = now();
       try {
-        await inspector.collect(step.id);
+        await inspector.collect(step.id, { startedAt: stepStart, finishedAt: finished });
       } catch {
         // Monitoring failures must not break test execution.
       }
 
-      const finished = now();
       if (lastCause === undefined) {
         steps.push({
           stepId: step.id,
