@@ -1,5 +1,7 @@
 import { TYPE_LABELS } from "./matching.js";
+import { mappingTypeLabel } from "./mapping.js";
 import type {
+  CoverageMapping,
   CoverageReport,
   FeatureExecutionSummary,
   RequirementLinkedCase,
@@ -22,6 +24,13 @@ function formatLinkedCases(linkedCases: RequirementLinkedCase[]): string {
         `${caseItem.id}:${caseItem.executed ? caseItem.outcome ?? "unknown" : "not-executed"}`
     )
     .join("、");
+}
+
+function formatMappingEvidence(mapping: CoverageMapping): string {
+  return mapping.mappingEvidence
+    .map((item) => item.description)
+    .join("；")
+    .replace(/\|/g, "\\|");
 }
 
 export function renderCoverageGapMarkdown(report: CoverageReport): string {
@@ -51,6 +60,21 @@ export function renderCoverageGapMarkdown(report: CoverageReport): string {
   );
   lines.push(
     `- 覆盖率策略：executionStrategy=${report.policy.executionStrategy} · passStrategy=${report.policy.passStrategy} · executionDenominator=${report.policy.executionDenominator} · passDenominator=${report.policy.passDenominator}`
+  );
+  lines.push(
+    `- 五项可信指标：映射覆盖率 ${summary.mappingCoverage}% · 执行覆盖率 ${summary.executionCoverage}% · 功能通过覆盖率 ${summary.featurePassCoverage}% · 用例执行覆盖率 ${summary.caseExecutionCoverage}% · 已执行用例通过率 ${summary.executedCasePassRate}%`
+  );
+  lines.push(
+    `- 映射审核：总 ${report.mappingSummary.total} · confirmed ${report.mappingSummary.confirmed} · pending ${report.mappingSummary.pending} · rejected ${report.mappingSummary.rejected} · 已确认功能 ${report.mappingSummary.confirmedFeatures} · 待审功能 ${report.mappingSummary.pendingFeatures}`
+  );
+  lines.push(
+    `- 正式统计：${report.formalStats.eligible ? "可用" : `不可用（阻塞问题 ${report.formalStats.blockingIssueCount}）`}`
+  );
+  lines.push(
+    `- 信任策略：textSimilarity=${report.trustPolicy.allowTextSimilarity}/${report.trustPolicy.textSimilarityThreshold} · stepAssertion=${report.trustPolicy.allowStepAssertion}/${report.trustPolicy.stepAssertionThreshold} · legacyExecutions=${report.trustPolicy.allowLegacyExecutions}`
+  );
+  lines.push(
+    `- 执行证据：记录 ${report.executionDataSummary.totalRecords}（可信 ${report.executionDataSummary.trustedRecords}，未信任 ${report.executionDataSummary.untrustedRecords}，孤儿 ${report.executionDataSummary.orphanRecords}，时间异常 ${report.executionDataSummary.timeAnomalyRecords}）· legacy 用例 ${report.executionDataSummary.legacyCases}（信任 ${report.executionDataSummary.legacyTrustedCases}）`
   );
   lines.push("");
 
@@ -84,6 +108,40 @@ export function renderCoverageGapMarkdown(report: CoverageReport): string {
     for (const item of [...report.semantic.reviewQueue, ...report.semantic.rejected]) {
       lines.push(
         `| ${item.featureId} ${item.featureLabel} | ${item.featureStatus ?? "-"} | ${item.caseId} | ${item.confidence} | ${item.decision} | ${item.priority} | ${item.reason} |`
+      );
+    }
+    lines.push("");
+  }
+
+  const reviewQueue = report.mappings.filter((mapping) => mapping.reviewStatus !== "confirmed");
+  if (reviewQueue.length > 0) {
+    lines.push("## 映射审核队列（待确认/已拒绝）");
+    lines.push("");
+    lines.push("| 功能 | 用例 | 映射类型 | 置信度 | 来源 | 审核状态 | 证据 |");
+    lines.push("|---|---|---|---:|---|---|---|");
+    for (const mapping of reviewQueue.slice(0, 100)) {
+      lines.push(
+        `| ${mapping.featureId} | ${mapping.caseId} | ${mappingTypeLabel(mapping.mappingType)} | ${mapping.mappingConfidence} | ${mapping.source} | ${mapping.reviewStatus} | ${formatMappingEvidence(mapping)} |`
+      );
+    }
+    if (reviewQueue.length > 100) {
+      lines.push(`| ... | 其余 ${reviewQueue.length - 100} 条 | - | - | - | - | 详见 JSON 报告 |`);
+    }
+    lines.push("");
+  }
+
+  const executedDetails = report.caseExecutions.filter(
+    (item) => item.recordCount > 0 || item.status !== "not-executed"
+  );
+  if (executedDetails.length > 0) {
+    lines.push("## 执行证据链");
+    lines.push("");
+    lines.push("| 用例 | 状态 | 可信 | 来源 | runId | 关联功能 | 时间 | 证据数 | 失败原因 |");
+    lines.push("|---|---|---|---|---|---|---|---:|---|");
+    for (const item of executedDetails) {
+      const time = item.finishedAt ?? item.startedAt ?? "-";
+      lines.push(
+        `| ${item.id} ${item.title} | ${item.status} | ${item.trusted ? "是" : "否"} | ${item.source ?? "-"} | ${item.runId ?? "-"} | ${item.linkedFeatureIds.join("、") || "-"} | ${time} | ${item.evidence.length} | ${(item.failureReason ?? "-").replace(/\|/g, "\\|")} |`
       );
     }
     lines.push("");

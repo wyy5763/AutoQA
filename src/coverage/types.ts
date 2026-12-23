@@ -33,6 +33,226 @@ export interface CoveragePolicy {
   executionDenominator: CoverageExecutionDenominator;
   passDenominator: CoveragePassDenominator;
 }
+
+export type CoverageMappingType =
+  | "requirement-id"
+  | "manual"
+  | "step-match"
+  | "assertion-match"
+  | "text-similarity"
+  | "semantic-suggestion";
+export type CoverageMappingSource = "system" | "user" | "ai" | "import";
+export type CoverageMappingReviewStatus = "confirmed" | "pending" | "rejected";
+export type CoverageExecutionSource = "autoqa" | "import" | "legacy" | "unknown";
+export type CoverageExecutionStatus =
+  | "passed"
+  | "failed"
+  | "error"
+  | "skipped"
+  | "unknown";
+export type CoverageCaseExecutionStatus = CoverageExecutionStatus | "not-executed";
+
+export interface CoverageMappingEvidence {
+  type: string;
+  description: string;
+  source?: string;
+  score?: number;
+}
+
+export interface CoverageMappingInput {
+  featureId: string;
+  caseId: string;
+  mappingType?: CoverageMappingType;
+  mappingConfidence?: number;
+  mappingEvidence?: CoverageMappingEvidence[];
+  source?: CoverageMappingSource | string;
+  reviewStatus?: CoverageMappingReviewStatus | string;
+  confirmedBy?: string | null;
+  confirmedAt?: string | null;
+  reason?: string;
+}
+
+export interface CoverageMapping {
+  featureId: string;
+  caseId: string;
+  mappingType: CoverageMappingType;
+  mappingConfidence: number;
+  mappingEvidence: CoverageMappingEvidence[];
+  source: CoverageMappingSource;
+  reviewStatus: CoverageMappingReviewStatus;
+  confirmedBy: string | null;
+  confirmedAt: string | null;
+}
+
+export interface CoverageTrustPolicy {
+  allowTextSimilarity: boolean;
+  textSimilarityThreshold: number;
+  allowStepAssertion: boolean;
+  stepAssertionThreshold: number;
+  allowLegacyExecutions: boolean;
+}
+
+export interface CoverageMappingSummary {
+  total: number;
+  confirmed: number;
+  pending: number;
+  rejected: number;
+  confirmedFeatures: number;
+  pendingFeatures: number;
+  byType: Record<string, number>;
+  bySource: Record<string, number>;
+}
+
+export interface CoverageExecutionEvidence {
+  type: "screenshot" | "console" | "network" | "log" | "video";
+  uri?: string;
+  description?: string;
+}
+
+export interface TestExecutionEnvironment {
+  baseUrl?: string;
+  browser?: string;
+  version?: string;
+}
+
+export interface TestExecutionRecord {
+  runId: string;
+  caseId: string;
+  featureIds: string[];
+  status: CoverageExecutionStatus;
+  startedAt: string;
+  finishedAt?: string;
+  durationMs?: number;
+  engine: string;
+  source: CoverageExecutionSource;
+  evidence: CoverageExecutionEvidence[];
+  environment?: TestExecutionEnvironment;
+  batchId?: string;
+  project?: string;
+  title?: string;
+  failureReason?: string;
+}
+
+export interface ExecutionRecordFilter {
+  project?: string;
+  batchId?: string;
+  caseId?: string;
+  featureId?: string;
+  status?: CoverageExecutionStatus;
+  source?: CoverageExecutionSource;
+  since?: string;
+  until?: string;
+}
+
+export interface CoverageExecutionDataSummary {
+  totalRecords: number;
+  trustedRecords: number;
+  untrustedRecords: number;
+  bySource: Record<string, number>;
+  legacyCases: number;
+  legacyTrustedCases: number;
+  orphanRecords: number;
+  timeAnomalyRecords: number;
+}
+
+export interface FeatureTrustExecutionSummary {
+  linkedCases: number;
+  executedCases: number;
+  passedCases: number;
+  failedCases: number;
+  errorCases: number;
+  unknownCases: number;
+  skippedCases: number;
+  notExecutedCases: number;
+  executionStrategy: CoverageExecutionStrategy;
+  passStrategy: CoveragePassStrategy;
+}
+
+export type FeatureTrustStatus =
+  | "passed"
+  | "failed"
+  | "error"
+  | "unknown"
+  | "skipped"
+  | "partial"
+  | "not-executed"
+  | "not-mapped";
+
+export interface FeatureTrustSummary {
+  mapped: boolean;
+  confirmedCaseIds: string[];
+  pendingCaseIds: string[];
+  rejectedCaseIds: string[];
+  executed: boolean;
+  passed: boolean;
+  executionStatus: FeatureTrustStatus;
+  executionSummary: FeatureTrustExecutionSummary;
+  failingCaseIds: string[];
+  unknownCaseIds: string[];
+  skippedCaseIds: string[];
+  pendingReview: boolean;
+}
+
+export interface CoverageCaseExecutionDetail {
+  id: string;
+  title: string;
+  req: string | null;
+  linkedFeatureIds: string[];
+  executed: boolean;
+  status: CoverageCaseExecutionStatus;
+  trusted: boolean;
+  source: CoverageExecutionSource | null;
+  runId: string | null;
+  batchId: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  durationMs: number | null;
+  result: string | null;
+  failureReason: string | null;
+  evidence: CoverageExecutionEvidence[];
+  recordCount: number;
+  legacyExecuted: boolean;
+  legacyOutcome: CoverageExecutionOutcome | null;
+  legacyLastResult: string | null;
+  legacyExecutedAt: string | null;
+}
+
+export interface CoverageTotals {
+  totalFeatures: number;
+  mappedFeatures: number;
+  unmappedFeatures: number;
+  executedFeatures: number;
+  passedFeatures: number;
+  failedFeatures: number;
+  errorFeatures: number;
+  notExecutedFeatures: number;
+  pendingMappingFeatures: number;
+  totalCases: number;
+  mappedCases: number;
+  executedCases: number;
+  passedCases: number;
+  failedCases: number;
+  errorCases: number;
+  skippedCases: number;
+  unknownCases: number;
+  notExecutedCases: number;
+}
+
+export interface CoverageMetricDenominators {
+  mappingCoverage: "consideredFeatures";
+  executionCoverage: "consideredFeatures";
+  featurePassCoverage: "consideredFeatures";
+  executedCasePassRate: "executedCases";
+  caseExecutionCoverage: "totalCases";
+}
+
+export interface CoverageLineage {
+  mappingPath: string | null;
+  executionRecordPaths: string[];
+  runsDir: string | null;
+  trustPolicy: CoverageTrustPolicy;
+}
+
 export type CaseMatchSource =
   | "case"
   | "steps"
@@ -45,7 +265,16 @@ export type IntegrityIssueCode =
   | "ORPHAN_REQUIREMENT_CASE"
   | "MISSING_REQUIREMENT"
   | "DUPLICATE_REQUIREMENT_ID"
-  | "DUPLICATE_CASE_ID";
+  | "DUPLICATE_CASE_ID"
+  | "DUPLICATE_FEATURE_ID"
+  | "DUPLICATE_MAPPING"
+  | "MAPPING_UNKNOWN_FEATURE"
+  | "MAPPING_UNKNOWN_CASE"
+  | "CONFLICTING_MAPPING"
+  | "EXECUTION_UNKNOWN_CASE"
+  | "UNTRUSTED_EXECUTION_SOURCE"
+  | "EXECUTION_TIME_ANOMALY"
+  | "DUPLICATE_EXECUTION_RUN_ID";
 
 export interface CoverageThresholds {
   covered: number;
@@ -96,6 +325,8 @@ export interface FeatureLike {
   status?: number | null;
   source?: string;
   featureKey?: string;
+  requirementId?: string;
+  requirementIds?: string[];
 }
 
 export interface FeatureMapInput {
@@ -119,6 +350,7 @@ export interface NormalizedFeature {
   method: string | null;
   source: string;
   featureKey: string;
+  requirementIds: string[];
 }
 
 export interface SemanticMatchSuggestion {
@@ -129,6 +361,8 @@ export interface SemanticMatchSuggestion {
   reason?: string;
   source?: string;
   confirmed?: boolean;
+  confirmedBy?: string | null;
+  confirmedAt?: string | null;
 }
 
 export interface SemanticMatchFeatureInput {
@@ -186,9 +420,15 @@ export interface CoverageOptions {
   semanticSuggestions?: SemanticMatchSuggestion[];
   semanticThreshold?: number;
   policy?: Partial<CoveragePolicy>;
+  mappings?: CoverageMappingInput[];
+  executionRecords?: TestExecutionRecord[];
+  trustPolicy?: Partial<CoverageTrustPolicy>;
   featureMapPath?: string | null;
   requirementsPath?: string | null;
   casePaths?: string[];
+  mappingPath?: string | null;
+  executionRecordPaths?: string[];
+  runsDir?: string | null;
   project?: string;
   env?: string;
   now?: () => Date;
@@ -248,6 +488,8 @@ export interface CoverageFeatureResult {
   executionResult: string | null;
   executionAt: string | null;
   executionSummary: FeatureExecutionSummary;
+  mappings: CoverageMapping[];
+  trust: FeatureTrustSummary;
 }
 
 export interface CoverageMatchedFeature {
@@ -298,6 +540,13 @@ export interface CoverageIntegrity {
   missingRequirementIds: string[];
   orphanCaseIds: string[];
   requirementsWithMissingCases: Array<{ requirementId: string; missingCaseIds: string[] }>;
+  duplicateFeatureIds: string[];
+  orphanExecutionRunIds: string[];
+  untrustedExecutionRunIds: string[];
+  executionTimeAnomalyRunIds: string[];
+  duplicateMappingCount: number;
+  conflictingMappingCount: number;
+  blockingIssueCount: number;
 }
 
 export interface SemanticReviewItem {
@@ -356,6 +605,15 @@ export interface CoverageSummary {
   integrityIssues: number;
   semanticReviewCount: number;
   semanticAcceptedCount: number;
+  mappingCoverage: number;
+  executionCoverage: number;
+  featurePassCoverage: number;
+  executedCasePassRate: number;
+  caseExecutionCoverage: number;
+  totals: CoverageTotals;
+  metricDenominators: CoverageMetricDenominators;
+  pendingMappingCount: number;
+  formalStatsEligible: boolean;
 }
 
 export interface CoverageSources {
@@ -373,6 +631,8 @@ export interface CoverageReport {
   sources: CoverageSources;
   thresholds: CoverageThresholds;
   policy: CoveragePolicy;
+  trustPolicy: CoverageTrustPolicy;
+  lineage: CoverageLineage;
   summary: CoverageSummary;
   features: CoverageFeatureResult[];
   gaps: CoverageFeatureResult[];
@@ -380,6 +640,12 @@ export interface CoverageReport {
   requirements: RequirementCoverageResult[];
   integrity: CoverageIntegrity;
   semantic: CoverageSemanticSummary;
+  mappings: CoverageMapping[];
+  mappingSummary: CoverageMappingSummary;
+  caseExecutions: CoverageCaseExecutionDetail[];
+  executionRecords: TestExecutionRecord[];
+  executionDataSummary: CoverageExecutionDataSummary;
+  formalStats: { eligible: boolean; blockingIssueCount: number };
   recommendations: string[];
   existingCaseIds: string[];
 }

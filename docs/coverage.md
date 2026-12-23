@@ -1,10 +1,10 @@
-# Coverage gap analysis and supplemental cases (P5 / P5.1 / P5.2)
+# Coverage gap analysis and supplemental cases (P5 / P5.1 / P5.2 / P5.3)
 
-P5 migrates the tester-bak coverage workflow (`tools/lib/coverage-core.js`, `tools/coverage-gap.js`, `tools/supplement-cases.js`) into AutoQA as a pure, engine-independent module under `src/coverage/`. P5.1 upgrades the engine with three coverage dimensions, step/assertion-level matching, data-integrity validation, an advisory semantic-matching layer, and a conservative supplemental risk policy. P5.2 refines coverage accuracy with multi-case aggregation, latest-execution-record selection, configurable coverage policies (execution/pass strategies and denominators) and requirement→feature→case three-layer associations.
+P5 migrates the tester-bak coverage workflow (`tools/lib/coverage-core.js`, `tools/coverage-gap.js`, `tools/supplement-cases.js`) into AutoQA as a pure, engine-independent module under `src/coverage/`. P5.1 upgrades the engine with three coverage dimensions, step/assertion-level matching, data-integrity validation, an advisory semantic-matching layer, and a conservative supplemental risk policy. P5.2 refines coverage accuracy with multi-case aggregation, latest-execution-record selection, configurable coverage policies (execution/pass strategies and denominators) and requirement→feature→case three-layer associations. P5.3 makes coverage **trustworthy and reviewable**: explicit trust policies, typed mappings with review status and evidence, generalized-label protection, a unified execution-record model + Run Store, five trusted metrics with fixed denominators, formal-statistic gating, and JSON/Markdown/HTML reports with a human review queue.
 
 The analyzer consumes AutoQA feature maps produced by `autoqa explore` (or legacy tester-bak `page-baseline.json` files) plus requirements and test cases, and emits:
 
-- a machine-readable coverage-gap report (`CoverageReport`) and Chinese Markdown report;
+- a machine-readable coverage-gap report (`CoverageReport`), Chinese Markdown report and optional self-contained HTML report;
 - dry-run supplemental test-case candidates (`SupplementalCasesReport`) and Markdown candidates.
 
 No browser runtime is required for coverage analysis or candidate generation.
@@ -19,6 +19,9 @@ No browser runtime is required for coverage analysis or candidate generation.
 | Aliases (`--alias-config`) | `{ "aliases": { "批量审批": ["提交审核"] }, "excludePatterns": ["^忽略"] }` or a raw alias map |
 | Semantic suggestions (`--semantic-suggestions`) | Advisory AI suggestions: `[{ featureId, caseId, confidence, reason?, source?, requirementId?, confirmed? }]`, or `{ suggestions: [...] }` / `{ matches: [...] }` |
 | Coverage policy (`--policy`) | `{ policy: { executionStrategy, passStrategy, executionDenominator, passDenominator } }` or a bare policy object; invalid enum values throw, unknown keys warn |
+| Mappings (`--mappings`) | Array of mapping inputs (`{ featureId, caseId, mappingType?, mappingConfidence?, mappingEvidence?, source?, reviewStatus?, confirmedBy?, confirmedAt?, reason? }`) or `{ mappings: [...] }`; invalid entries are skipped with a warning |
+| Execution records (`--executions`, repeatable) | Array of `TestExecutionRecord` (`{ runId, caseId, status, startedAt, featureIds?, engine?, source?, evidence?, ... }`), or `{ records: [...] }` / `{ executions: [...] }`; invalid entries are skipped with a warning |
+| Runs dir (`--runs-dir`) | AutoQA results directory (e.g. `artifacts/runs`) scanned recursively for `result.json` (persisted `{ result }` wrappers or raw results); each run is converted to an execution record with `source: "autoqa"` |
 
 Case/requirement links are merged bidirectionally: `requirement.cases` and `case.req` both contribute to the same relationship. Only case ids that actually exist in the case library count as linked cases (see integrity validation below). Duplicate case ids are ignored with a warning.
 
@@ -65,6 +68,20 @@ npm run cli -- supplement \
   --requirements test-matrix.json \
   --include-ambiguous \
   --max 10
+
+# P5.3: trusted analysis with explicit mappings, execution records / Run Store
+# and a self-contained HTML report
+npm run cli -- coverage \
+  --feature-map feature-map.json \
+  --requirements test-matrix.json \
+  --mappings mappings.json \
+  --executions executions.json \
+  --runs-dir artifacts/runs \
+  --allow-text-similarity false \
+  --allow-legacy-executions false \
+  --out artifacts/coverage/coverage-gap.json \
+  --md artifacts/coverage/coverage-gap.md \
+  --html artifacts/coverage/coverage-gap.html
 ```
 
 ### `autoqa coverage` options
@@ -77,6 +94,14 @@ npm run cli -- supplement \
 | `--alias-config <file>` | Alias and exclusion pattern config |
 | `--semantic-suggestions <file>` | Advisory semantic matching suggestions (never auto-accepted) |
 | `--semantic-threshold <n>` | Confidence threshold for high-priority review items, default `0.8` |
+| `--mappings <file>` | Explicit mapping inputs (human/import/AI review records); merged with deterministic mappings |
+| `--executions <file>` | Execution record file (repeatable); takes precedence over legacy `lastResult`/`lastExecuted` |
+| `--runs-dir <dir>` | AutoQA results directory whose runs are converted into execution records (`source: "autoqa"`) |
+| `--allow-text-similarity <bool>` | Whether high-scoring text similarity may produce confirmed mappings, default `true` |
+| `--text-similarity-threshold <n>` | Minimum text similarity for a confirmed mapping, default `0.72` |
+| `--allow-step-assertion <bool>` | Whether step/assertion matches may produce confirmed mappings, default `true` |
+| `--step-assertion-threshold <n>` | Minimum step/assertion score for a confirmed mapping, default `0.55` |
+| `--allow-legacy-executions <bool>` | Whether legacy `lastResult`/`lastExecuted` counts as trusted execution evidence, default `true` |
 | `--policy <file>` | Coverage policy JSON (strategies and denominators) |
 | `--execution-strategy <s>` | Execution aggregation: `any` (default), `all`, `majority`, `primary` |
 | `--pass-strategy <s>` | Pass aggregation: `any`, `all` (default), `all-executed`, `majority`, `primary` |
@@ -90,6 +115,7 @@ npm run cli -- supplement \
 | `--requirement-threshold <n>` | Requirement ↔ feature link threshold, default `0.6` |
 | `--project <name>` / `--env <name>` | Metadata overrides |
 | `--out <file>` / `--md <file>` | Outputs; default `artifacts/coverage/coverage-gap.{json,md}` |
+| `--html <file>` | Optional self-contained HTML report (`coverage` only) |
 | `--json` | Print the full coverage report JSON |
 
 At least one of `--feature-map`, `--requirements`, `--cases` is required. Thresholds must be between `0` and `1`.
@@ -222,6 +248,152 @@ The selected record supplies `lastResult`/`outcome`/`executedAt`/`runId` (expose
 - `requirement.matchedFeatures`: features whose `matchedRequirementIds` contains the requirement, sorted by requirement score (top 5).
 - A requirement counts as `observedInBaseline` when `matchedFeatures` is non-empty (direct score `>= requirementThreshold` or linked via a mapped feature's matched case); `notObserved = !withoutCases && !observedInBaseline`; `bestPageFeatureScore` is the best direct requirement score.
 
+## Trusted mappings and human review (P5.3)
+
+Coverage is only as trustworthy as the feature↔case links behind it. P5.3 replaces implicit text matching with **typed mappings** that carry evidence, source and review status:
+
+| `mappingType` | Priority | Default source | Description |
+| --- | --- | --- | --- |
+| `requirement-id` | 6 | `system` | Feature explicitly links a requirement (`requirementIds` / `requirementId`); every existing case in `requirement.cases` becomes a **confirmed** mapping with confidence `1` (`requirement-link` evidence) |
+| `manual` | 5 | `user` | Human/imported mapping from `--mappings` |
+| `step-match` | 4 | `system` | Deterministic match whose winning source is case `stepTexts` |
+| `assertion-match` | 3 | `system` | Deterministic match whose winning source is case `assertionTexts` |
+| `text-similarity` | 2 | `system` | Deterministic match from case id/title/tags/requirement/execution text |
+| `semantic-suggestion` | 1 | `ai` | Advisory semantic suggestion (pending unless explicitly confirmed) |
+
+`source` is normalized (`system` / `user` / `ai` / `import`; aliases `human`/`manual`/`reviewer` → `user`, `llm`/`model`/`semantic` → `ai`, `imported`/`external` → `import`, default `user`). `reviewStatus` is `confirmed` / `pending` / `rejected`; when omitted it defaults to `pending` for `source: "ai"` and `confirmed` otherwise. `mappingConfidence` defaults to `1`, is clamped to `[0, 1]` and stored with 3 decimals. `confirmedBy`/`confirmedAt` are trimmed strings or `null`.
+
+### Trust policy
+
+Reports embed `trustPolicy` and `lineage`; defaults:
+
+```json
+{
+  "allowTextSimilarity": true,
+  "textSimilarityThreshold": 0.72,
+  "allowStepAssertion": true,
+  "stepAssertionThreshold": 0.55,
+  "allowLegacyExecutions": true
+}
+```
+
+`resolveTrustPolicy()` validates booleans and `0..1` thresholds and throws `Invalid trust policy: <key> must be ...`.
+
+Deterministic mappings are built per feature:
+
+1. `requirement-id` links from explicit `feature.requirementIds` (see feature normalization) are always confirmed.
+2. `step-match` / `assertion-match` are **confirmed** only when `allowStepAssertion` is true, `score >= stepAssertionThreshold` and `score >= mappedThreshold`; otherwise they become **pending** when `score >= mappedThreshold` (the evidence description notes "低于可信阈值，待人工确认" or that the trust policy disabled step/assertion auto-mapping) and are dropped below `mappedThreshold`.
+3. All other deterministic matches are `text-similarity` and are **confirmed** only when the feature label is not generalized, `allowTextSimilarity` is true, `score >= textSimilarityThreshold` and `score >= mappedThreshold`; otherwise they are **pending** (or dropped below `mappedThreshold`). For generalized labels the evidence type is `generalized-label` with description "功能标签「X」为泛化标签，文本相似度 0.xx 不作为可信映射".
+4. Explicit mappings (`--mappings`) are validated (`featureId`/`caseId` required, unknown feature/case ids raise integrity errors, invalid entries are skipped with warnings) and merged with deterministic mappings for the same feature.
+
+### Generalized-label protection
+
+`isGeneralizedLabel(label)` returns true for: empty labels, pure digits, labels of length ≤ 1, a built-in generic vocabulary (`查看`/`查看详情`/`详情`/`首页`/`主页`/`返回`/`更多`/`按钮`/`操作`/`编辑`/`删除`/`新增`/`保存`/`提交`/`确认`/`查询`/`搜索`/`筛选`/`导出`/`导入`/`下载`/`上传`/`登录`/`退出`/`关闭`/`新建`/`列表`/`表格`/`菜单`/`页签`/`链接`/`输入`/`输入框`/`接口`/`是`/`否`/`上一页`/`下一页` and English equivalents such as `view`/`detail`/`home`/`index`/`button`/`btn`/`menu`/`link`/`tab`/`input`/`ok`/`confirm`/`save`/`submit`/`delete`/`search`/`export`/`login`/`logout`...), or a generic word followed by a control-type suffix (`按钮`/`菜单`/`链接`/`页签`/`输入框`/`控件`/`button`/`btn`/`menu`/`link`/`tab`/`input`). A feature whose label is generalized cannot be classified `COVERED`/`MAPPED` from text similarity alone: if it would otherwise be mapped it is downgraded to `AMBIGUOUS` (reason explains the generalized label and candidate cases), and `trust` only becomes mapped through a confirmed explicit mapping (or requirement link).
+
+### Merging and precedence
+
+For the same `featureId` + `caseId`, `mergeFeatureMappings()` keeps the best mapping: `confirmed` > `pending` > `rejected`, then mapping-type priority, then confidence. Mappings are emitted sorted by the same order and case id. A feature with any **confirmed** mapping that is not already `COVERED`/`MAPPED` is promoted to `MAPPED` (reason `已确认映射到用例 <caseId>（<type label>）`); confirmed mapping case ids are added to `matchedCaseIds`, and confirmed mappings drive the trusted execution evaluation. Semantic suggestions write `semantic-suggestion` mappings: `pending` by default, `confirmed` only with `confirmed: true`.
+
+`mappingSummary` aggregates all feature mappings: `{ total, confirmed, pending, rejected, confirmedFeatures, pendingFeatures, byType, bySource }`.
+
+## Unified execution records and Run Store (P5.3)
+
+P5.3 introduces an engine-independent execution record:
+
+```json
+{
+  "runId": "2026-12-23T02-00-00-000Z-TC-001-ab12",
+  "caseId": "TC-001",
+  "featureIds": [],
+  "status": "passed",
+  "startedAt": "2026-12-23T02:00:00.000Z",
+  "finishedAt": "2026-12-23T02:00:02.000Z",
+  "durationMs": 2000,
+  "engine": "ego",
+  "source": "autoqa",
+  "evidence": [{ "type": "screenshot", "uri": "artifacts/..." }],
+  "batchId": "nightly",
+  "project": "my-project",
+  "title": "Login smoke",
+  "failureReason": "[root-cause] ...",
+  "environment": { "baseUrl": "https://staging.example", "browser": "chromium" }
+}
+```
+
+- **Status normalization**: `pass`/`passed`/`passes`/`success`/`succeeded`/`ok`/`通过`/`成功` → `passed`; `fail`/`failed`/`failure`/`blocked`/`broken`/`不通过`/`失败`/`阻塞` → `failed`; `error`/`errored`/`exception`/`crash`/`异常`/`错误` → `error`; `skip`/`skipped`/`ignored`/`跳过`/`忽略` → `skipped`; any other non-empty value → `unknown`. Invalid records (missing `runId`/`caseId`/`startedAt`/`status`) are rejected.
+- **Source normalization**: `autoqa`, `import` (`imported`/`external`), `legacy`, everything else `unknown`. `engine` defaults to `ego`.
+- **Evidence types**: `screenshot`, `console`, `network`, `log` (`snapshot` → `log`), `video` (`trace` → `video`).
+- **`recordFromTestResult(result, options)`** converts an AutoQA `TestResult`: `passed` → `passed`; `skipped`/`blocked` → `skipped`; failures with an `error` and no failed assertion/diagnosis → `error`; otherwise `failed`. `failureReason` prefers `diagnosis` (`[category] summary`), then `error`, then the first failed assertion message, then the first failed/blocked step message. Evidence includes result evidence (snapshot → `log`, trace → `video`), the first 5 failing/HTTP ≥ 400 network events, the first 5 console/page errors, and an events log entry when events exist and `eventsUri` is supplied. `source` defaults to `autoqa`.
+- **Latest record ordering**: `compareExecutionRecords()` compares explicit timestamps (`finishedAt`, else `startedAt`), then source priority `autoqa` > `import` > `legacy` > `unknown`, then natural `runId` order. `parseExecutionTimestamp()` accepts `YYYY-MM-DD`, `YYYY/MM/DD` and ISO-like timestamps.
+
+### Run Store
+
+`ExecutionRecordStore` (in `src/coverage/execution/run-store.ts`) mirrors `FileResultStore` conventions and persists one record per run:
+
+```text
+<runsDir>/
+  <project | "default">/
+    <runId>/
+      execution-record.json   # { schemaVersion: "autoqa.execution-record.v1", savedAt, record }
+```
+
+- `save(record)` normalizes/validates the record (invalid input throws), writes `execution-record.json` and returns `{ runId, caseId, project, recordPath, record }`.
+- `list(filter)` scans recursively for `execution-record.json` (skipping `node_modules` and dot directories), deduplicates by `runId` (highest `savedAt` wins), supports `project`, `batchId`, `caseId`, `featureId` (matches `featureIds`), `status`, `source`, `since`/`until` (compared against `startedAt ?? finishedAt`; invalid filter timestamps throw), and returns records sorted by `compareExecutionRecords()`. Helpers: `saveExecutionRecords(records, baseDir, options?)`, `listExecutionRecords(baseDir, filter?)`.
+- `loadExecutionRecordsFromRunsDir(runsDir)` is the bridge from existing AutoQA runs: it scans `result.json` files, accepts persisted `{ result }` wrappers or bare `TestResult`s, takes `runId` from the record, `result.runId` or the run directory name, attaches sibling `events.json` as `eventsUri`, and converts each run via `recordFromTestResult(..., { source: "autoqa" })`. Unparseable files/non-run entries are skipped and reported in `warnings`.
+
+### Effective execution and legacy fallback
+
+For each case, execution evidence is evaluated in this order:
+
+1. Records from `executionRecords`/`--executions`/`--runs-dir` are grouped by `caseId`; records from `source: "unknown"`, untrusted sources (see below), or with time anomalies (`startedAt`/`finishedAt` unparseable or `finishedAt < startedAt`) are excluded. The latest valid record becomes the case's effective execution.
+2. `legacy` records coming from case `executions[]` / `lastResult` / `lastExecuted`:
+
+| `source` | Trusted when |
+| --- | --- |
+| `autoqa` / `import` supplied as `--executions` | time must be valid (not a time anomaly) |
+| `legacy` supplied as `--executions` | `allowLegacyExecutions === true` and time must be valid |
+| implicit legacy fallback (`executions[]`/`lastResult`/`lastExecuted` from case files) | `allowLegacyExecutions === true` and the legacy snapshot is executed |
+
+`source: "unknown"`, untrusted `legacy` records and time anomalies are excluded from effective execution and reported under `UNTRUSTED_EXECUTION_SOURCE` / `EXECUTION_TIME_ANOMALY`. When `--allow-legacy-executions false`, cases without trusted records are treated as `not-executed` (not trusted), while `legacyCases`/`legacyTrustedCases` in `executionDataSummary` still report how many cases carry legacy results. Any valid trusted record overrides the legacy fallback. The original legacy snapshot remains available on `caseExecutions[]` (`legacyExecuted`, `legacyOutcome`, `legacyLastResult`, `legacyExecutedAt`).
+
+`executionDataSummary`: `{ totalRecords, trustedRecords, untrustedRecords, bySource, legacyCases, legacyTrustedCases, orphanRecords, timeAnomalyRecords }`.
+
+## Five trusted coverage metrics (P5.3)
+
+P5.3 reports five metrics with fixed denominators (`report.summary.metricDenominators`) so numbers are comparable across runs:
+
+| Metric | Summary field | Formula | Denominator |
+| --- | --- | --- | --- |
+| Mapping coverage | `mappingCoverage` | `trust.mapped` features / considered features | `consideredFeatures` |
+| Execution coverage | `executionCoverage` | features with `trust.executed` / considered features | `consideredFeatures` |
+| Feature pass coverage | `featurePassCoverage` | features with `trust.passed` / considered features | `consideredFeatures` |
+| Case execution coverage | `caseExecutionCoverage` | executed cases (`passed + failed + error + unknown`) / all cases | `totalCases` |
+| Executed case pass rate | `executedCasePassRate` | passed cases / executed cases | `executedCases` |
+
+- A feature is **trusted-mapped** (`trust.mapped`) when it has at least one confirmed mapping to an existing case; trusted execution/pass are aggregated over those confirmed cases only, using `policy.executionStrategy`/`policy.passStrategy` (defaults `any`/`all`).
+- `feature.trust`: `{ mapped, confirmedCaseIds, pendingCaseIds, rejectedCaseIds, executed, passed, executionStatus, executionSummary, failingCaseIds, unknownCaseIds, skippedCaseIds, pendingReview }`; `executionStatus` is one of `passed`/`failed`/`error`/`unknown`/`skipped`/`partial`/`not-executed`/`not-mapped`.
+- Case status comes from the effective execution (`passed`/`failed`/`error`/`skipped`/`unknown`/`not-executed`); `skipped` cases are not counted as executed (`executed = status !== "skipped"`), and per-case totals are in `summary.totals`.
+- `summary.totals`: `{ totalFeatures, mappedFeatures, unmappedFeatures, executedFeatures, passedFeatures, failedFeatures, errorFeatures, notExecutedFeatures, pendingMappingFeatures, totalCases, mappedCases, executedCases, passedCases, failedCases, errorCases, skippedCases, unknownCases, notExecutedCases }` (feature execution/pass/notExecuted use the trusted evaluation). Legacy compatibility fields (`mappingRate`/`strictMappingRate`/`coverageRate`/`strictCoverageRate`/`executionRate`/`passRate`/`executedFeatures`/`notExecutedFeatures`/`failedFeatures`/`passedFeatures`) are kept on their P5.2 semantics.
+- `summary.pendingMappingCount` counts pending mappings; `summary.pendingMappingFeatures` is in `totals`. `summary.formalStatsEligible` and `report.formalStats = { eligible, blockingIssueCount }` indicate whether the report may be used for formal statistics: **eligible only when there are no `error`-severity integrity issues** (`blockingIssueCount === 0`).
+
+## P5.3 integrity codes
+
+`integrity.issues` adds:
+
+| Issue code | Severity | Meaning |
+| --- | --- | --- |
+| `DUPLICATE_FEATURE_ID` | warning | duplicate feature id in the feature map |
+| `DUPLICATE_MAPPING` | warning | identical mapping (same type/status/source) repeated for a feature↔case pair; duplicates are collapsed (`duplicateMappingCount`) |
+| `CONFLICTING_MAPPING` | warning | mappings for the same pair differ; the preferred one is kept (`conflictingMappingCount`) |
+| `MAPPING_UNKNOWN_FEATURE` | error | explicit mapping references a feature not in the considered feature set |
+| `MAPPING_UNKNOWN_CASE` | error | explicit mapping references a case not present in the case library |
+| `EXECUTION_UNKNOWN_CASE` | warning | execution record references a case not in the case library (`orphanRecords`, `orphanExecutionRunIds`) |
+| `UNTRUSTED_EXECUTION_SOURCE` | warning | `source: "unknown"`, or `source: "legacy"` while `allowLegacyExecutions` is false (`untrustedExecutionRunIds`) |
+| `EXECUTION_TIME_ANOMALY` | error | `startedAt`/`finishedAt` cannot be parsed or `finishedAt < startedAt` (`timeAnomalyRunIds`) |
+| `DUPLICATE_EXECUTION_RUN_ID` | error | the same `runId` appears more than once; only the first record is kept |
+
+`integrity.blockingIssueCount` counts `error` issues; `formalStatsEligible` is `blockingIssueCount === 0`. New recommendations cover blocking issues, pending mappings (review then set `reviewStatus: "confirmed"` in `--mappings`), untrusted/time-anomalous execution records, and executed-case pass rate with failure/error counts.
+
 ## Matching rules
 
 - Labels are normalized (Unicode zero-width removal, lowercase, whitespace/punctuation removal).
@@ -341,6 +513,22 @@ Report fields: `summary.semanticReviewCount`, `summary.semanticAcceptedCount`, `
 
 Per-feature results also include `matchedRequirementIds`, `executionAt`, `executionSummary` (`linkedCases`/`executedCases`/`passedCases`/`failedCases`/`unknownCases`/`notExecutedCases`/strategies); `bestCase` and `caseMatches` entries include `executedAt` and `runId`. Requirement results include `linkedCases` with per-case execution state.
 
+P5.3 adds to `CoverageReport`:
+
+| Field | Description |
+| --- | --- |
+| `trustPolicy` | Effective trust policy (see above) |
+| `lineage` | `{ mappingPath, executionRecordPaths, runsDir, trustPolicy }` — input files that produced the report |
+| `mappings` | All feature mappings (flattened from `features[].mappings`) with evidence, source, review status and confirmer |
+| `mappingSummary` | `{ total, confirmed, pending, rejected, confirmedFeatures, pendingFeatures, byType, bySource }` |
+| `caseExecutions` | Per-case effective execution detail: `linkedFeatureIds`, `executed`, `status`, `trusted`, `source`, `runId`, `batchId`, `startedAt`, `finishedAt`, `durationMs`, `result`, `failureReason`, `evidence`, `recordCount`, plus legacy snapshot fields |
+| `executionRecords` | Normalized execution records used for analysis (deduplicated, unknown-case records included but not effective) |
+| `executionDataSummary` | `{ totalRecords, trustedRecords, untrustedRecords, bySource, legacyCases, legacyTrustedCases, orphanRecords, timeAnomalyRecords }` |
+| `formalStats` | `{ eligible, blockingIssueCount }` |
+| `summary` additions | `mappingCoverage`, `executionCoverage`, `featurePassCoverage`, `caseExecutionCoverage`, `executedCasePassRate`, `totals`, `metricDenominators`, `pendingMappingCount`, `formalStatsEligible` |
+| `features[]` additions | `mappings` (`CoverageMapping[]`), `trust` (`FeatureTrustSummary`) |
+| `integrity` additions | `duplicateFeatureIds`, `orphanExecutionRunIds`, `untrustedExecutionRunIds`, `executionTimeAnomalyRunIds`, `duplicateMappingCount`, `conflictingMappingCount`, `blockingIssueCount` |
+
 ### `SupplementalCase`
 
 | Field | Description |
@@ -362,9 +550,10 @@ Per-feature results also include `matchedRequirementIds`, `executionAt`, `execut
 
 Candidates are **not** counted as coverage; only existing cases contribute to matching. Write and high-write candidates are never auto-executed and require human confirmation of data and environment.
 
-## Markdown outputs
+## Markdown and HTML outputs
 
-- `coverage-gap.md`: summary (mapping/execution/pass dimensions, integrity, semantic review, effective coverage policy), recommendations, integrity issue table, semantic review/rejected table, page-feature gap table (with execution status and matched requirements), weak-match table (with match source, execution status, linked-case execution summary and matched requirements), requirement-side issues (including missing case ids and linked cases with execution state).
+- `coverage-gap.md`: summary (mapping/execution/pass dimensions, five trusted metrics, mapping review counts, formal-stat availability, trust policy, execution-evidence summary, integrity, semantic review, effective coverage policy), recommendations, integrity issue table, semantic review/rejected table, **映射审核队列（待确认/已拒绝）** (feature, case, mapping type, confidence, source, review status, evidence; pending/rejected only, capped with an omission row), page-feature gap table (with execution status, matched requirements and pending-review info), weak-match table (with match source, execution status, linked-case execution summary, matched requirements and pending review), **执行证据链** (case, status, trusted, source, runId, linked features, time, evidence count, failure reason; cases with records or non-`not-executed` status), requirement-side issues (including missing case ids and linked cases with execution state).
+- `coverage-gap.html` (`--html <file>`, `renderCoverageGapHtml()` in `src/coverage/html.ts`): one self-contained, HTML-escaped HTML document with inline CSS, five metric cards (mapping coverage, execution coverage, feature pass coverage, case execution coverage, executed-case pass rate), recommendations, mapping review queue (non-confirmed, up to 200 rows), integrity table with blocking count, page-feature gap table (with pending-review column), weak matches / pending manual confirmation, execution evidence chain, and requirement-side issues.
 - `supplemental-cases.md`: candidate summary table (priority, page, source feature, type, risk, requires-approval, DSL risk suggestion, requirement link), per-case metadata including risk reason and numbered steps, plus a note that candidates are `CANDIDATE` / `PENDING`.
 
 ## Compatibility with tester-bak
@@ -374,10 +563,26 @@ Candidates are **not** counted as coverage; only existing cases contribute to ma
 - AutoQA deliberately does not provide the old `--apply --yes` matrix backfill: candidate generation is dry-run only. Migration of approved candidates into AutoQA Test DSL cases is part of the later agent workflow (P7).
 - P5.1 differences from P5: summary/Markdown include three dimensions; requirement case counts ignore missing case ids; unknown risk is `unknown`/caution instead of read-only; supplemental cases include `requiresApproval` and `riskReason`.
 - P5.2 differences from P5.1: execution/pass are aggregated over all linked cases per `policy` (defaults keep single-case behavior); execution records are selected by explicit time/runId instead of always preferring `lastResult`; `executionStatus` adds `partial`; execution/pass denominators are configurable; features expose `matchedRequirementIds`/`executionSummary`/`executionAt` and requirements expose `linkedCases`.
+- P5.3 differences from P5.2:
+  - Text/step/assertion matches below the trust thresholds now become **pending** mappings instead of trusted links, and generalized labels (`1`/`2`/`往期活动`/`AI问答`/`查看` ...) are downgraded to `AMBIGUOUS` instead of being counted `COVERED` from label similarity. On the real `reports/习思三期` baseline this lowers default `covered` from 112 to 94 (and trusted `passedFeatures` from 37 to 32); the drop is intentional — those features now require a confirmed mapping or real requirement link.
+  - Summary adds the five trusted metrics (`mappingCoverage`, `executionCoverage`, `featurePassCoverage`, `caseExecutionCoverage`, `executedCasePassRate`) with fixed denominators, `totals`, `metricDenominators`, `pendingMappingCount`, `formalStatsEligible`; legacy P5.2 rates remain for compatibility.
+  - Explicit `--mappings`, `--executions`/`--runs-dir` and the trust policy are new inputs; `allowLegacyExecutions: false` turns legacy `lastResult`/`lastExecuted` into untrusted evidence.
+  - Markdown gains mapping review queue and execution evidence sections; `--html` writes a self-contained HTML report.
+  - New integrity codes (`DUPLICATE_FEATURE_ID`, `DUPLICATE_MAPPING`, `CONFLICTING_MAPPING`, `MAPPING_UNKNOWN_FEATURE`, `MAPPING_UNKNOWN_CASE`, `EXECUTION_UNKNOWN_CASE`, `UNTRUSTED_EXECUTION_SOURCE`, `EXECUTION_TIME_ANOMALY`, `DUPLICATE_EXECUTION_RUN_ID`) and `blockingIssueCount`/`formalStats`.
+
+### Real-data drill (P5.3)
+
+Verified against `reports/习思三期/{page-baseline.json,test-matrix.json}` (34 requirements, 287 cases, 140 considered features):
+
+- Default CLI (no explicit mappings/executions): mapping coverage `67.1%` (94/140), execution coverage `67.1%` (94/140), feature pass coverage `22.9%` (32/140), executed-case pass rate `94.9%` (206/217), case execution coverage `75.6%` (217/287); mappings `total=1715 confirmed=1359 pending=356 rejected=0`; formal stats `eligible`.
+- With an explicit confirmed manual mapping and imported execution record (`--mappings`, `--executions`): mapping coverage `67.9%` (95/140), execution coverage `67.9%` (95/140), feature pass coverage `23.6%` (33/140), executed-case pass rate `95.9%` (208/217); mappings `total=1716 confirmed=1360 pending=356`; formal stats `eligible`.
 
 ## Verification
 
 ```bash
-npm test                     # includes tests/coverage.test.ts (ported tester-bak self-test, dimensions, steps/assertions, integrity, semantic gate, risk policy, P5.2 multi-case aggregation/policy/execution-record selection/three-layer links, IO/CLI tests)
+npm test                     # includes tests/coverage.test.ts (ported tester-bak self-test, dimensions, steps/assertions, integrity, semantic gate, risk policy, P5.2 multi-case aggregation/policy/execution-record selection/three-layer links, IO/CLI tests) and tests/coverage-p53.test.ts (trusted mappings/review, integrity blocking, execution-record precedence/legacy gate, trust-policy metrics, Run Store queries, loaders, CLI)
 npm run smoke:p5             # real Ego explore -> coverage analysis -> supplementary candidates
+npm run smoke:p53            # real Ego explore -> execute case -> Run Store -> trusted coverage report (JSON/MD/HTML)
 ```
+
+`smoke:p53` (`examples/p53-smoke.ts`) explores `examples/explorer-site/features.html` with the live Ego adapter, executes a real DSL case, saves the run through `FileResultStore`/`ExecutionRecordStore`, loads it back with `loadExecutionRecordsFromRunsDir()`, runs `analyzeCoverageGap()` with an explicit mapping and writes `artifacts/p53-smoke/coverage-gap.{json,md,html}`; it requires `ego-browser` in `PATH`.

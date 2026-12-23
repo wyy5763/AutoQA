@@ -1,0 +1,53 @@
+name: AutoQA Ego Live
+
+# Live Ego browser tests and smoke flows. Kept separate from the unit CI
+# (ci.yml) because GitHub-hosted runners do not ship Ego Lite. Without
+# `ego-browser` in PATH the live tests auto-skip and smoke steps are skipped;
+# point `runner` at a self-hosted Windows runner with Ego Lite installed to
+# execute them for real.
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "Runner label (use a self-hosted Windows runner with Ego Lite for real browser runs)"
+        required: false
+        default: "windows-latest"
+      run_smoke:
+        description: "Run real Ego smoke flows when ego-browser is available"
+        required: false
+        type: boolean
+        default: true
+  schedule:
+    - cron: "0 2 * * 1"
+
+jobs:
+  ego-live:
+    runs-on: ${{ inputs.runner || 'windows-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm install
+      - run: npm run typecheck
+      - name: Detect Ego runtime
+        id: ego
+        shell: pwsh
+        run: |
+          if (Get-Command ego-browser -ErrorAction SilentlyContinue) {
+            "available=true" >> $env:GITHUB_OUTPUT
+            ego-browser --version
+          } else {
+            "available=false" >> $env:GITHUB_OUTPUT
+            Write-Host "ego-browser is not installed on this runner; live tests will auto-skip."
+          }
+      - name: Unit tests + live tests (live tests auto-skip when Ego is absent)
+        run: npm test
+      - name: P5.3 real Ego smoke (explore + execute + Run Store + trusted coverage)
+        if: steps.ego.outputs.available == 'true' && (github.event_name != 'workflow_dispatch' || inputs.run_smoke)
+        run: npm run smoke:p53
+      - name: P5 real Ego smoke (explore + coverage + supplemental candidates)
+        if: steps.ego.outputs.available == 'true' && (github.event_name != 'workflow_dispatch' || inputs.run_smoke)
+        run: npm run smoke:p5

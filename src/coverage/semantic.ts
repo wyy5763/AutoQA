@@ -53,6 +53,16 @@ export function normalizeSemanticSuggestion(
   }
   if (record.confirmed === true) suggestion.confirmed = true;
   else if (record.confirmed === false) suggestion.confirmed = false;
+  if (typeof record.confirmedBy === "string" && record.confirmedBy.trim().length > 0) {
+    suggestion.confirmedBy = record.confirmedBy.trim();
+  } else if (record.confirmedBy === null) {
+    suggestion.confirmedBy = null;
+  }
+  if (typeof record.confirmedAt === "string" && record.confirmedAt.trim().length > 0) {
+    suggestion.confirmedAt = record.confirmedAt.trim();
+  } else if (record.confirmedAt === null) {
+    suggestion.confirmedAt = null;
+  }
   return suggestion;
 }
 

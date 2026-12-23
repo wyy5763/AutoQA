@@ -7,19 +7,33 @@ import {
   COVERAGE_PASS_STRATEGIES
 } from "./engine.js";
 import { normalizeSemanticSuggestion } from "./semantic.js";
+import { parseMappingInput } from "./mapping.js";
+import { normalizeExecutionRecord } from "./execution/execution-normalizer.js";
 import type {
   CoverageCase,
   CoverageExecution,
   CoverageExecutionDenominator,
   CoverageExecutionStrategy,
+  CoverageMappingInput,
   CoveragePassDenominator,
   CoveragePassStrategy,
   CoveragePolicy,
   CoverageReport,
   CoverageRequirement,
   FeatureMapInput,
-  SemanticMatchSuggestion
+  SemanticMatchSuggestion,
+  TestExecutionRecord
 } from "./types.js";
+
+export interface LoadedMappings {
+  mappings: CoverageMappingInput[];
+  warnings: string[];
+}
+
+export interface LoadedExecutionRecords {
+  records: TestExecutionRecord[];
+  warnings: string[];
+}
 
 export interface LoadedCoveragePolicy {
   policy: Partial<CoveragePolicy>;
@@ -500,4 +514,81 @@ export async function loadCoveragePolicyFile(
     warnings.push(`${filePath}: unknown coverage policy key "${key}" ignored`);
   }
   return { policy, warnings };
+}
+
+/**
+ * Loads explicit mapping declarations from:
+ * - `[{ featureId, caseId, mappingType?, reviewStatus?, source?, ... }]`
+ * - `{ mappings: [...] }`
+ * Invalid entries are skipped with warnings. Confirmation rules are applied
+ * later by the coverage engine (AI-sourced mappings default to pending).
+ */
+export async function loadMappingsFile(filePath: string): Promise<LoadedMappings> {
+  const resolved = path.resolve(filePath);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFile(resolved, "utf8"));
+  } catch (cause) {
+    throw new Error(
+      `Failed to read mappings ${filePath}: ${cause instanceof Error ? cause.message : String(cause)}`
+    );
+  }
+  let entries: unknown[];
+  if (Array.isArray(raw)) {
+    entries = raw;
+  } else if (isRecord(raw) && Array.isArray(raw.mappings)) {
+    entries = raw.mappings;
+  } else {
+    throw new Error(
+      `Mappings ${filePath} must be an array or an object with a mappings array`
+    );
+  }
+  const mappings: CoverageMappingInput[] = [];
+  const warnings: string[] = [];
+  entries.forEach((entry, index) => {
+    const parsed = parseMappingInput(entry);
+    if (parsed) mappings.push(parsed);
+    else warnings.push(`${filePath}: skipped invalid mapping at index ${index}`);
+  });
+  return { mappings, warnings };
+}
+
+/**
+ * Loads execution records from:
+ * - `[{ runId, caseId, status, startedAt, ... }]`
+ * - `{ records: [...] }` or `{ executions: [...] }`
+ * Invalid entries are skipped with warnings.
+ */
+export async function loadExecutionRecordsFile(
+  filePath: string
+): Promise<LoadedExecutionRecords> {
+  const resolved = path.resolve(filePath);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFile(resolved, "utf8"));
+  } catch (cause) {
+    throw new Error(
+      `Failed to read execution records ${filePath}: ${cause instanceof Error ? cause.message : String(cause)}`
+    );
+  }
+  let entries: unknown[];
+  if (Array.isArray(raw)) {
+    entries = raw;
+  } else if (isRecord(raw) && Array.isArray(raw.records)) {
+    entries = raw.records;
+  } else if (isRecord(raw) && Array.isArray(raw.executions)) {
+    entries = raw.executions;
+  } else {
+    throw new Error(
+      `Execution records ${filePath} must be an array or an object with a records array`
+    );
+  }
+  const records: TestExecutionRecord[] = [];
+  const warnings: string[] = [];
+  entries.forEach((entry, index) => {
+    const parsed = normalizeExecutionRecord(entry);
+    if (parsed) records.push(parsed);
+    else warnings.push(`${filePath}: skipped invalid execution record at index ${index}`);
+  });
+  return { records, warnings };
 }

@@ -23,9 +23,13 @@ import {
   loadCasesFromPaths,
   loadCoverageGapFile,
   loadCoveragePolicyFile,
+  loadExecutionRecordsFile,
+  loadExecutionRecordsFromRunsDir,
   loadFeatureMapFile,
+  loadMappingsFile,
   loadRequirementsFile,
   loadSemanticSuggestionsFile,
+  renderCoverageGapHtml,
   renderCoverageGapMarkdown,
   renderSupplementalCasesMarkdown
 } from "../coverage/index.js";
@@ -33,14 +37,17 @@ import type {
   CoverageCase,
   CoverageExecutionDenominator,
   CoverageExecutionStrategy,
+  CoverageMappingInput,
   CoverageOptions,
   CoveragePassDenominator,
   CoveragePassStrategy,
   CoveragePolicy,
   CoverageReport,
   CoverageRequirement,
+  CoverageTrustPolicy,
   FeatureMapInput,
-  SupplementOptions
+  SupplementOptions,
+  TestExecutionRecord
 } from "../coverage/index.js";
 
 const USAGE = `AutoQA 2.0 CLI
@@ -103,6 +110,15 @@ Coverage options:
   --semantic-suggestions <file> Advisory AI semantic matching suggestions JSON
   --semantic-threshold <n> High-priority review threshold for semantic suggestions (default 0.8)
   --policy <file>          Coverage policy JSON ({ policy: { executionStrategy, passStrategy, executionDenominator, passDenominator } })
+  --mappings <file>        Explicit mapping declarations JSON (reviewStatus confirmed/pending/rejected)
+  --executions <file>      Execution records JSON (repeatable)
+  --runs-dir <dir>         AutoQA run store directory (converted to execution records)
+  --allow-text-similarity <bool>  Trust text-similarity mappings (default true)
+  --text-similarity-threshold <n> Text-similarity trust threshold (default 0.72)
+  --allow-step-assertion <bool>   Trust step/assertion deterministic mappings (default true)
+  --step-assertion-threshold <n>  Step/assertion trust threshold (default 0.55)
+  --allow-legacy-executions <bool> Accept legacy case lastResult/executions (default true)
+  --html <file>            Coverage self-contained HTML report output (optional)
   --execution-strategy <s> Execution aggregation: any | all | majority | primary (default any)
   --pass-strategy <s>      Pass aggregation: any | all | all-executed | majority | primary (default all)
   --execution-denominator <d> Execution denominator: considered | mapped (default considered)
@@ -485,6 +501,15 @@ interface CoverageCliValues {
   "semantic-suggestions"?: string | undefined;
   "semantic-threshold"?: string | undefined;
   policy?: string | undefined;
+  mappings?: string | undefined;
+  executions?: string[] | undefined;
+  "runs-dir"?: string | undefined;
+  "allow-text-similarity"?: string | undefined;
+  "text-similarity-threshold"?: string | undefined;
+  "allow-step-assertion"?: string | undefined;
+  "step-assertion-threshold"?: string | undefined;
+  "allow-legacy-executions"?: string | undefined;
+  html?: string | undefined;
   "execution-strategy"?: string | undefined;
   "pass-strategy"?: string | undefined;
   "execution-denominator"?: string | undefined;
@@ -508,6 +533,10 @@ interface CoverageInputs {
   semanticThreshold?: number;
   policyPath?: string;
   policyOverrides: Partial<CoveragePolicy>;
+  mappingPath?: string;
+  executionRecordPaths: string[];
+  runsDir?: string;
+  trustPolicyOverrides: Partial<CoverageTrustPolicy>;
   exclude: string[];
   includeNoise: boolean;
   thresholds: {
@@ -532,6 +561,14 @@ async function coverageCommand(args: string[]): Promise<void> {
       "semantic-suggestions": { type: "string" },
       "semantic-threshold": { type: "string" },
       policy: { type: "string" },
+      mappings: { type: "string" },
+      executions: { type: "string", multiple: true },
+      "runs-dir": { type: "string" },
+      "allow-text-similarity": { type: "string" },
+      "text-similarity-threshold": { type: "string" },
+      "allow-step-assertion": { type: "string" },
+      "step-assertion-threshold": { type: "string" },
+      "allow-legacy-executions": { type: "string" },
       "execution-strategy": { type: "string" },
       "pass-strategy": { type: "string" },
       "execution-denominator": { type: "string" },
@@ -546,6 +583,7 @@ async function coverageCommand(args: string[]): Promise<void> {
       env: { type: "string" },
       out: { type: "string" },
       md: { type: "string" },
+      html: { type: "string" },
       json: { type: "boolean" },
       help: { type: "boolean", short: "h" }
     }
@@ -571,12 +609,18 @@ async function coverageCommand(args: string[]): Promise<void> {
   await mkdir(path.dirname(mdPath), { recursive: true });
   await writeFile(outPath, JSON.stringify(report, null, 2), "utf8");
   await writeFile(mdPath, renderCoverageGapMarkdown(report), "utf8");
+  let htmlPath: string | undefined;
+  if (parsed.values.html !== undefined) {
+    htmlPath = path.resolve(process.cwd(), parsed.values.html);
+    await mkdir(path.dirname(htmlPath), { recursive: true });
+    await writeFile(htmlPath, renderCoverageGapHtml(report), "utf8");
+  }
   for (const warning of warnings) console.error(`warn: ${warning}`);
   if (parsed.values.json) {
     console.log(JSON.stringify(report, null, 2));
     return;
   }
-  printCoverageSummary(report, outPath, mdPath);
+  printCoverageSummary(report, outPath, mdPath, htmlPath);
 }
 
 async function supplementCommand(args: string[]): Promise<void> {
@@ -592,6 +636,14 @@ async function supplementCommand(args: string[]): Promise<void> {
       "semantic-suggestions": { type: "string" },
       "semantic-threshold": { type: "string" },
       policy: { type: "string" },
+      mappings: { type: "string" },
+      executions: { type: "string", multiple: true },
+      "runs-dir": { type: "string" },
+      "allow-text-similarity": { type: "string" },
+      "text-similarity-threshold": { type: "string" },
+      "allow-step-assertion": { type: "string" },
+      "step-assertion-threshold": { type: "string" },
+      "allow-legacy-executions": { type: "string" },
       "execution-strategy": { type: "string" },
       "pass-strategy": { type: "string" },
       "execution-denominator": { type: "string" },
@@ -742,6 +794,29 @@ async function loadCoverageContext(
   }
   Object.assign(policy, inputs.policyOverrides);
   options.policy = policy;
+  const mappings: CoverageMappingInput[] = [];
+  if (inputs.mappingPath !== undefined) {
+    const loaded = await loadMappingsFile(inputs.mappingPath);
+    warnings.push(...loaded.warnings);
+    mappings.push(...loaded.mappings);
+  }
+  options.mappings = mappings;
+  options.mappingPath = inputs.mappingPath ?? null;
+  const executionRecords: TestExecutionRecord[] = [];
+  for (const recordPath of inputs.executionRecordPaths) {
+    const loaded = await loadExecutionRecordsFile(recordPath);
+    warnings.push(...loaded.warnings);
+    executionRecords.push(...loaded.records);
+  }
+  if (inputs.runsDir !== undefined) {
+    const loaded = await loadExecutionRecordsFromRunsDir(inputs.runsDir);
+    warnings.push(...loaded.warnings);
+    executionRecords.push(...loaded.records);
+  }
+  options.executionRecords = executionRecords;
+  options.executionRecordPaths = inputs.executionRecordPaths;
+  options.runsDir = inputs.runsDir ?? null;
+  options.trustPolicy = inputs.trustPolicyOverrides;
   if (inputs.project !== undefined) options.project = inputs.project;
   if (inputs.env !== undefined) options.env = inputs.env;
   if (inputs.thresholds.covered !== undefined) {
@@ -774,6 +849,8 @@ function resolveCoverageInputs(values: CoverageCliValues): CoverageInputs {
     .filter((item) => item.length > 0);
   const inputs: CoverageInputs = {
     casePaths: (values.cases ?? []).map(resolvePath),
+    executionRecordPaths: (values.executions ?? []).map(resolvePath),
+    trustPolicyOverrides: {},
     exclude,
     includeNoise: values["include-noise"] ?? false,
     thresholds: {},
@@ -820,6 +897,42 @@ function resolveCoverageInputs(values: CoverageCliValues): CoverageInputs {
   }
   if (values.policy !== undefined) {
     inputs.policyPath = resolvePath(values.policy);
+  }
+  if (values.mappings !== undefined) {
+    inputs.mappingPath = resolvePath(values.mappings);
+  }
+  if (values["runs-dir"] !== undefined) {
+    inputs.runsDir = resolvePath(values["runs-dir"]);
+  }
+  if (values["allow-text-similarity"] !== undefined) {
+    inputs.trustPolicyOverrides.allowTextSimilarity = parseBoolean(
+      values["allow-text-similarity"],
+      "allow-text-similarity"
+    );
+  }
+  if (values["text-similarity-threshold"] !== undefined) {
+    inputs.trustPolicyOverrides.textSimilarityThreshold = parseThreshold(
+      values["text-similarity-threshold"],
+      "text-similarity-threshold"
+    );
+  }
+  if (values["allow-step-assertion"] !== undefined) {
+    inputs.trustPolicyOverrides.allowStepAssertion = parseBoolean(
+      values["allow-step-assertion"],
+      "allow-step-assertion"
+    );
+  }
+  if (values["step-assertion-threshold"] !== undefined) {
+    inputs.trustPolicyOverrides.stepAssertionThreshold = parseThreshold(
+      values["step-assertion-threshold"],
+      "step-assertion-threshold"
+    );
+  }
+  if (values["allow-legacy-executions"] !== undefined) {
+    inputs.trustPolicyOverrides.allowLegacyExecutions = parseBoolean(
+      values["allow-legacy-executions"],
+      "allow-legacy-executions"
+    );
   }
   if (values["execution-strategy"] !== undefined) {
     inputs.policyOverrides.executionStrategy = parsePolicyValue<CoverageExecutionStrategy>(
@@ -888,13 +1001,22 @@ function resolveOutputPair(
   return { outPath, mdPath };
 }
 
-function printCoverageSummary(report: CoverageReport, outPath: string, mdPath: string): void {
+function printCoverageSummary(
+  report: CoverageReport,
+  outPath: string,
+  mdPath: string,
+  htmlPath?: string
+): void {
   const summary = report.summary;
   console.log(`Coverage report: ${outPath}`);
   console.log(`Coverage markdown: ${mdPath}`);
+  if (htmlPath !== undefined) console.log(`Coverage html: ${htmlPath}`);
   console.log(`Project: ${report.project || "-"} (env: ${report.env || "-"})`);
   console.log(
     `Policy: executionStrategy=${report.policy.executionStrategy} passStrategy=${report.policy.passStrategy} executionDenominator=${report.policy.executionDenominator} passDenominator=${report.policy.passDenominator}`
+  );
+  console.log(
+    `Trust policy: allowTextSimilarity=${report.trustPolicy.allowTextSimilarity} textSimilarityThreshold=${report.trustPolicy.textSimilarityThreshold} allowStepAssertion=${report.trustPolicy.allowStepAssertion} stepAssertionThreshold=${report.trustPolicy.stepAssertionThreshold} allowLegacyExecutions=${report.trustPolicy.allowLegacyExecutions}`
   );
   console.log(
     `Features: considered=${summary.consideredFeatures}/${summary.totalBaselineFeatures} covered=${summary.covered} mapped=${summary.mapped} ambiguous=${summary.ambiguous} gaps=${summary.gaps} (requirementWithoutCase=${summary.requirementWithoutCase})`
@@ -907,6 +1029,18 @@ function printCoverageSummary(report: CoverageReport, outPath: string, mdPath: s
   );
   console.log(
     `Pass coverage: ${summary.passRate}% (passed=${summary.passedFeatures}, failed=${summary.failedFeatures}, denominator=${report.policy.passDenominator})`
+  );
+  console.log(
+    `Trusted metrics: mappingCoverage=${summary.mappingCoverage}% (${summary.totals.mappedFeatures}/${summary.totals.totalFeatures}) executionCoverage=${summary.executionCoverage}% (${summary.totals.executedFeatures}/${summary.totals.totalFeatures}) featurePassCoverage=${summary.featurePassCoverage}% (${summary.totals.passedFeatures}/${summary.totals.totalFeatures}) executedCasePassRate=${summary.executedCasePassRate}% (${summary.totals.passedCases}/${summary.totals.executedCases}) caseExecutionCoverage=${summary.caseExecutionCoverage}% (${summary.totals.executedCases}/${summary.totals.totalCases})`
+  );
+  console.log(
+    `Mappings: total=${report.mappingSummary.total} confirmed=${report.mappingSummary.confirmed} pending=${report.mappingSummary.pending} rejected=${report.mappingSummary.rejected} confirmedFeatures=${report.mappingSummary.confirmedFeatures} pendingFeatures=${report.mappingSummary.pendingFeatures}`
+  );
+  console.log(
+    `Formal stats: ${report.formalStats.eligible ? "eligible" : `blocked (blockingIssueCount=${report.formalStats.blockingIssueCount})`}`
+  );
+  console.log(
+    `Execution records: total=${report.executionDataSummary.totalRecords} trusted=${report.executionDataSummary.trustedRecords} untrusted=${report.executionDataSummary.untrustedRecords} legacyCases=${report.executionDataSummary.legacyCases} legacyTrustedCases=${report.executionDataSummary.legacyTrustedCases}`
   );
   console.log(
     `Requirements: total=${summary.requirementCount} withoutCases=${summary.requirementsWithoutCases} notObserved=${summary.requirementsNotObserved}`

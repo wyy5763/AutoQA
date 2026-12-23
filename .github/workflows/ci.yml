@@ -1,10 +1,14 @@
-name: AutoQA CI
+name: AutoQA CI (unit)
+
+# Fast, Ego-independent validation. Live Ego tests auto-skip when `ego-browser`
+# is absent; real browser runs live in the separate `ego-live.yml` workflow.
 
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   validate:

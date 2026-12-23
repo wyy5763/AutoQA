@@ -193,6 +193,18 @@ export function normalizeFeatures(input: FeatureMapInput): NormalizedFeature[] {
     const hasId = typeof raw.id === "string" && raw.id.length > 0;
     const dedupeKey = hasId ? `id:${raw.id}` : `u:${hash}`;
     if (byKey.has(dedupeKey)) continue;
+    const requirementIds = Array.from(
+      new Set([
+        ...(Array.isArray(raw.requirementIds)
+          ? raw.requirementIds.filter(
+              (item): item is string => typeof item === "string" && item.trim().length > 0
+            ).map((item) => item.trim())
+          : []),
+        ...(typeof raw.requirementId === "string" && raw.requirementId.trim().length > 0
+          ? [raw.requirementId.trim()]
+          : [])
+      ])
+    );
     byKey.set(dedupeKey, {
       id: hasId ? (raw.id as string) : `u-${hash}`,
       label,
@@ -202,8 +214,20 @@ export function normalizeFeatures(input: FeatureMapInput): NormalizedFeature[] {
       href,
       method: typeof raw.method === "string" ? raw.method : null,
       source: typeof raw.source === "string" ? raw.source : "page-baseline",
-      featureKey: typeof raw.featureKey === "string" ? raw.featureKey : hash
+      featureKey: typeof raw.featureKey === "string" ? raw.featureKey : hash,
+      requirementIds
     });
   }
   return Array.from(byKey.values());
+}
+
+export function findDuplicateFeatureIds(input: FeatureMapInput): string[] {
+  const counts = new Map<string, number>();
+  for (const raw of flattenFeatures(input)) {
+    if (typeof raw.id !== "string" || raw.id.length === 0) continue;
+    counts.set(raw.id, (counts.get(raw.id) ?? 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .filter(([, count]) => count > 1)
+    .map(([id]) => id);
 }
