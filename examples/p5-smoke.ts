@@ -87,7 +87,12 @@ async function main(): Promise<void> {
     console.log(
       `Coverage: considered=${summary.consideredFeatures}/${summary.totalBaselineFeatures} covered=${summary.covered} mapped=${summary.mapped} ambiguous=${summary.ambiguous} gaps=${summary.gaps}`
     );
-    console.log(`Coverage rate: ${summary.coverageRate}% (strict ${summary.strictCoverageRate}%)`);
+    console.log(
+      `Mapping coverage: ${summary.mappingRate}% (strict ${summary.strictMappingRate}%) · Execution coverage: ${summary.executionRate}% (executed=${summary.executedFeatures}, notExecuted=${summary.notExecutedFeatures}) · Pass coverage: ${summary.passRate}% (passed=${summary.passedFeatures}, failed=${summary.failedFeatures})`
+    );
+    console.log(
+      `Integrity: ${report.integrity.valid ? "valid" : `${report.integrity.issueCount} issue(s)`} · Semantic review pending: ${report.semantic.reviewQueue.length}`
+    );
     console.log("Gaps:");
     for (const gap of report.gaps.slice(0, 10)) {
       console.log(`  - [${gap.id}] ${gap.label} (${gap.type}, ${gap.status})`);
@@ -105,7 +110,7 @@ async function main(): Promise<void> {
     console.log(`Supplement candidates: ${supplement.cases.length} (dry-run)`);
     for (const candidate of supplement.cases.slice(0, 10)) {
       console.log(
-        `  - [${candidate.id}] ${candidate.priority} ${candidate.risk}/${candidate.dslRisk}: ${candidate.title}`
+        `  - [${candidate.id}] ${candidate.priority} ${candidate.risk}/${candidate.dslRisk}${candidate.requiresApproval ? " (needs approval)" : ""}: ${candidate.title}`
       );
     }
     console.log(`Coverage report: ${gapPath}`);

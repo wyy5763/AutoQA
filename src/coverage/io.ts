@@ -1,12 +1,19 @@
 import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
+import { normalizeSemanticSuggestion } from "./semantic.js";
 import type {
   CoverageCase,
   CoverageExecution,
   CoverageReport,
   CoverageRequirement,
-  FeatureMapInput
+  FeatureMapInput,
+  SemanticMatchSuggestion
 } from "./types.js";
+
+export interface LoadedSemanticSuggestions {
+  suggestions: SemanticMatchSuggestion[];
+  warnings: string[];
+}
 
 export interface LoadedAliases {
   aliases: Record<string, string[]>;
@@ -28,6 +35,41 @@ export interface LoadedCases {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function collectText(value: unknown, depth = 0): string[] {
+  if (depth > 4) return [];
+  if (typeof value === "string") {
+    const text = value.trim();
+    return text.length > 0 ? [text] : [];
+  }
+  if (typeof value === "number" || typeof value === "boolean") return [String(value)];
+  if (Array.isArray(value)) return value.flatMap((item) => collectText(item, depth + 1));
+  if (isRecord(value)) {
+    const parts: string[] = [];
+    for (const [key, item] of Object.entries(value)) {
+      if (key === "id" || key === "timeoutMs" || key === "retry") continue;
+      parts.push(...collectText(item, depth + 1));
+    }
+    return parts;
+  }
+  return [];
+}
+
+function extractTextEntries(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const entries: string[] = [];
+  for (const item of value) {
+    const text = collectText(item).join(" ").trim();
+    if (text.length > 0) entries.push(text);
+  }
+  return entries.slice(0, 200);
+}
+
+function parseTextList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const texts = value.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+  return texts.length > 0 ? texts : undefined;
 }
 
 export function parseCoverageCase(value: unknown): CoverageCase | null {
@@ -57,6 +99,11 @@ export function parseCoverageCase(value: unknown): CoverageCase | null {
   }
   if (typeof value.lastResult === "string") item.lastResult = value.lastResult;
   else if (value.lastResult === null) item.lastResult = null;
+  const stepTexts = parseTextList(value.stepTexts) ?? extractTextEntries(value.steps);
+  if (stepTexts.length > 0) item.stepTexts = stepTexts;
+  const assertionTexts =
+    parseTextList(value.assertionTexts) ?? extractTextEntries(value.assertions);
+  if (assertionTexts.length > 0) item.assertionTexts = assertionTexts;
   return item;
 }
 
@@ -297,4 +344,45 @@ export async function loadAliasConfigFile(filePath: string): Promise<LoadedAlias
     }
   }
   return { aliases, excludePatterns };
+}
+
+/**
+ * Loads advisory semantic matching suggestions from:
+ * - `[{ featureId, caseId, confidence, reason?, confirmed? }]`
+ * - `{ suggestions: [...] }` or `{ matches: [...] }`
+ * Invalid entries are skipped with warnings; unconfirmed suggestions never
+ * change coverage results.
+ */
+export async function loadSemanticSuggestionsFile(
+  filePath: string
+): Promise<LoadedSemanticSuggestions> {
+  const resolved = path.resolve(filePath);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFile(resolved, "utf8"));
+  } catch (cause) {
+    throw new Error(
+      `Failed to read semantic suggestions ${filePath}: ${cause instanceof Error ? cause.message : String(cause)}`
+    );
+  }
+  let entries: unknown[];
+  if (Array.isArray(raw)) {
+    entries = raw;
+  } else if (isRecord(raw) && Array.isArray(raw.suggestions)) {
+    entries = raw.suggestions;
+  } else if (isRecord(raw) && Array.isArray(raw.matches)) {
+    entries = raw.matches;
+  } else {
+    throw new Error(
+      `Semantic suggestions ${filePath} must be an array or an object with a suggestions array`
+    );
+  }
+  const suggestions: SemanticMatchSuggestion[] = [];
+  const warnings: string[] = [];
+  entries.forEach((entry, index) => {
+    const normalized = normalizeSemanticSuggestion(entry);
+    if (normalized) suggestions.push(normalized);
+    else warnings.push(`${filePath}: skipped invalid semantic suggestion at index ${index}`);
+  });
+  return { suggestions, warnings };
 }

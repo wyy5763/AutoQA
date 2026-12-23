@@ -7,8 +7,28 @@ export type CoverageStatus =
   | "GAP"
   | "REQUIREMENT_WITHOUT_CASE";
 
-export type CoverageRisk = "read-only" | "write" | "high-write";
+export type CoverageRisk = "read-only" | "write" | "high-write" | "unknown";
 export type SuggestedDslRisk = "safe" | "caution" | "destructive";
+export type CoverageExecutionOutcome = "passed" | "failed" | "unknown";
+export type FeatureExecutionStatus =
+  | "passed"
+  | "failed"
+  | "unknown"
+  | "not-executed"
+  | "not-mapped";
+export type CaseMatchSource =
+  | "case"
+  | "steps"
+  | "assertions"
+  | "requirement"
+  | "execution"
+  | "semantic";
+export type IntegritySeverity = "error" | "warning";
+export type IntegrityIssueCode =
+  | "ORPHAN_REQUIREMENT_CASE"
+  | "MISSING_REQUIREMENT"
+  | "DUPLICATE_REQUIREMENT_ID"
+  | "DUPLICATE_CASE_ID";
 
 export interface CoverageThresholds {
   covered: number;
@@ -40,6 +60,8 @@ export interface CoverageCase {
   tags?: string[];
   executions?: CoverageExecution[];
   lastResult?: string | null;
+  stepTexts?: string[];
+  assertionTexts?: string[];
 }
 
 export interface FeatureLike {
@@ -79,6 +101,60 @@ export interface NormalizedFeature {
   featureKey: string;
 }
 
+export interface SemanticMatchSuggestion {
+  featureId: string;
+  caseId: string;
+  requirementId?: string | null;
+  confidence: number;
+  reason?: string;
+  source?: string;
+  confirmed?: boolean;
+}
+
+export interface SemanticMatchFeatureInput {
+  id: string;
+  label: string;
+  type: string;
+  route: string;
+  selector: string;
+  href: string;
+  method: string | null;
+  deterministicStatus: CoverageStatus;
+  bestCaseId: string | null;
+}
+
+export interface SemanticMatchCaseInput {
+  id: string;
+  title: string;
+  req: string | null;
+  priority: string;
+  tags: string[];
+  stepTexts: string[];
+  assertionTexts: string[];
+  lastResult: string | null;
+}
+
+export interface SemanticMatchRequirementInput {
+  id: string;
+  title: string;
+  source: string;
+  note: string;
+  cases: string[];
+}
+
+export interface SemanticMatchInput {
+  project: string;
+  env: string;
+  features: SemanticMatchFeatureInput[];
+  requirements: SemanticMatchRequirementInput[];
+  cases: SemanticMatchCaseInput[];
+}
+
+export interface SemanticMatcher {
+  name: string;
+  suggest(input: SemanticMatchInput): Promise<SemanticMatchSuggestion[]>;
+}
+
 export interface CoverageOptions {
   coveredThreshold?: number;
   mappedThreshold?: number;
@@ -87,6 +163,8 @@ export interface CoverageOptions {
   includeNoise?: boolean;
   aliases?: Record<string, string[] | string>;
   excludePatterns?: string[];
+  semanticSuggestions?: SemanticMatchSuggestion[];
+  semanticThreshold?: number;
   featureMapPath?: string | null;
   requirementsPath?: string | null;
   casePaths?: string[];
@@ -101,6 +179,9 @@ export interface CoverageCaseMatch {
   score: number;
   lastResult: string | null;
   req: string | null;
+  matchSource: CaseMatchSource;
+  executed: boolean;
+  outcome: CoverageExecutionOutcome | null;
 }
 
 export interface CoverageRequirementMatch {
@@ -125,6 +206,11 @@ export interface CoverageFeatureResult {
   caseMatches: CoverageCaseMatch[];
   requirementMatches: CoverageRequirementMatch[];
   source: string;
+  matchedCaseIds: string[];
+  executed: boolean;
+  passed: boolean;
+  executionStatus: FeatureExecutionStatus;
+  executionResult: string | null;
 }
 
 export interface CoverageMatchedFeature {
@@ -138,11 +224,64 @@ export interface RequirementCoverageResult {
   title: string;
   source: string;
   caseCount: number;
+  missingCaseIds: string[];
   withoutCases: boolean;
   observedInBaseline: boolean;
   notObserved: boolean;
   bestPageFeatureScore: number;
   matchedFeatures: CoverageMatchedFeature[];
+}
+
+export interface CoverageIntegrityIssue {
+  code: IntegrityIssueCode;
+  severity: IntegritySeverity;
+  message: string;
+  requirementId?: string;
+  caseId?: string;
+  path?: string;
+}
+
+export interface CoverageIntegrity {
+  valid: boolean;
+  issueCount: number;
+  issues: CoverageIntegrityIssue[];
+  duplicateRequirementIds: string[];
+  duplicateCaseIds: string[];
+  missingRequirementIds: string[];
+  orphanCaseIds: string[];
+  requirementsWithMissingCases: Array<{ requirementId: string; missingCaseIds: string[] }>;
+}
+
+export interface SemanticReviewItem {
+  featureId: string;
+  featureLabel: string;
+  featureStatus: CoverageStatus | null;
+  caseId: string;
+  caseTitle: string | null;
+  confidence: number;
+  reason: string;
+  decision: "review" | "rejected";
+  priority: "high" | "low";
+}
+
+export interface AcceptedSemanticMapping {
+  featureId: string;
+  featureLabel: string;
+  caseId: string;
+  caseTitle: string | null;
+  confidence: number;
+  reason: string;
+  source: string;
+}
+
+export interface CoverageSemanticSummary {
+  suggestionCount: number;
+  acceptedCount: number;
+  reviewCount: number;
+  rejectedCount: number;
+  accepted: AcceptedSemanticMapping[];
+  reviewQueue: SemanticReviewItem[];
+  rejected: SemanticReviewItem[];
 }
 
 export interface CoverageSummary {
@@ -155,9 +294,20 @@ export interface CoverageSummary {
   gaps: number;
   coverageRate: number;
   strictCoverageRate: number;
+  mappingRate: number;
+  strictMappingRate: number;
+  executedFeatures: number;
+  notExecutedFeatures: number;
+  failedFeatures: number;
+  passedFeatures: number;
+  executionRate: number;
+  passRate: number;
   requirementCount: number;
   requirementsWithoutCases: number;
   requirementsNotObserved: number;
+  integrityIssues: number;
+  semanticReviewCount: number;
+  semanticAcceptedCount: number;
 }
 
 export interface CoverageSources {
@@ -179,6 +329,8 @@ export interface CoverageReport {
   gaps: CoverageFeatureResult[];
   ambiguities: CoverageFeatureResult[];
   requirements: RequirementCoverageResult[];
+  integrity: CoverageIntegrity;
+  semantic: CoverageSemanticSummary;
   recommendations: string[];
   existingCaseIds: string[];
 }
@@ -203,6 +355,8 @@ export interface SupplementalCase {
   risk: CoverageRisk;
   dslRisk: SuggestedDslRisk;
   autoExecutable: boolean;
+  requiresApproval: boolean;
+  riskReason: string;
   steps: string[];
   lastResult: "PENDING";
 }

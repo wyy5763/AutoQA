@@ -7,20 +7,27 @@ import {
   similarity,
   isNoiseFeature
 } from "./matching.js";
+import { DEFAULT_SEMANTIC_THRESHOLD, normalizeSemanticSuggestion } from "./semantic.js";
 import type {
   AnalyzeCoverageInput,
+  CaseMatchSource,
   CoverageCase,
   CoverageCaseMatch,
+  CoverageExecutionOutcome,
   CoverageFeatureResult,
+  CoverageIntegrity,
+  CoverageIntegrityIssue,
   CoverageOptions,
   CoverageReport,
   CoverageRequirement,
   CoverageRequirementMatch,
   CoverageRisk,
+  CoverageSemanticSummary,
   CoverageStatus,
   CoverageThresholds,
   NormalizedFeature,
   RequirementCoverageResult,
+  SemanticReviewItem,
   SuggestedDslRisk,
   SupplementOptions,
   SupplementalCase,
@@ -33,7 +40,11 @@ interface CaseRecord {
   priority: string;
   req: string | null;
   lastResult: string | null;
+  executed: boolean;
+  outcome: CoverageExecutionOutcome | null;
   caseParts: string[];
+  stepParts: string[];
+  assertionParts: string[];
   reqParts: string[];
   executionParts: string[];
 }
@@ -44,7 +55,16 @@ interface RequirementRecord {
   source: string;
   note: string;
   cases: string[];
+  missingCaseIds: string[];
   parts: string[];
+}
+
+export interface RiskAssessment {
+  risk: CoverageRisk;
+  dslRisk: SuggestedDslRisk;
+  autoExecutable: boolean;
+  requiresApproval: boolean;
+  reason: string;
 }
 
 function requirementList(
@@ -61,33 +81,56 @@ function caseList(input: AnalyzeCoverageInput["cases"]): CoverageCase[] {
 
 function nonEmpty(parts: Array<string | undefined | null>): string[] {
   return parts.filter(
-    (part): part is string => typeof part === "string" && part.length > 0
+    (part): part is string => typeof part === "string" && part.trim().length > 0
   );
+}
+
+export function normalizeExecutionResult(
+  value: string | null | undefined
+): { raw: string | null; outcome: CoverageExecutionOutcome | null } {
+  if (value === null || value === undefined) return { raw: null, outcome: null };
+  const raw = String(value).trim();
+  if (raw.length === 0) return { raw: null, outcome: null };
+  if (/^(pass|passed|passes|success|succeeded|ok|通过|成功)$/i.test(raw)) {
+    return { raw, outcome: "passed" };
+  }
+  if (/^(fail|failed|failure|error|blocked|broken|不通过|失败|阻塞)$/i.test(raw)) {
+    return { raw, outcome: "failed" };
+  }
+  return { raw, outcome: "unknown" };
 }
 
 function toCaseRecord(caseItem: CoverageCase, requirement?: RequirementRecord): CaseRecord {
   const executions = caseItem.executions ?? [];
   const lastExecution = executions[executions.length - 1];
-  const lastResult = caseItem.lastResult ?? lastExecution?.result ?? null;
+  const lastResult = normalizeExecutionResult(
+    caseItem.lastResult ?? lastExecution?.result ?? null
+  );
+  const executed = executions.length > 0 || lastResult.raw !== null;
+  const outcome = executed ? (lastResult.outcome ?? "unknown") : null;
   return {
     id: caseItem.id,
     title: caseItem.title,
     priority: caseItem.priority ?? "",
     req: caseItem.req ?? null,
-    lastResult,
+    lastResult: lastResult.raw,
+    executed,
+    outcome,
     caseParts: nonEmpty([caseItem.id, caseItem.title, caseItem.priority, ...(caseItem.tags ?? [])]),
+    stepParts: nonEmpty(caseItem.stepTexts ?? []),
+    assertionParts: nonEmpty(caseItem.assertionTexts ?? []),
     reqParts: requirement
       ? nonEmpty([requirement.id, requirement.title, requirement.source, requirement.note])
       : [],
     executionParts: executions.flatMap((execution) =>
-      nonEmpty([execution.round, execution.note, execution.result])
+      nonEmpty([execution.round, execution.date, execution.note, execution.result])
     )
   };
 }
 
 function makeRequirementRecord(
   requirement: CoverageRequirement,
-  cases: CaseRecord[]
+  missingCaseIds: string[]
 ): RequirementRecord {
   return {
     id: requirement.id,
@@ -95,6 +138,7 @@ function makeRequirementRecord(
     source: requirement.source ?? "",
     note: requirement.note ?? "",
     cases: requirement.cases ?? [],
+    missingCaseIds,
     parts: nonEmpty([requirement.id, requirement.title, requirement.source, requirement.note])
   };
 }
@@ -108,15 +152,47 @@ function resolveThresholds(options: CoverageOptions): CoverageThresholds {
   };
 }
 
+function percent(numerator: number, denominator: number): number {
+  if (denominator <= 0) return 0;
+  return Number(((numerator / denominator) * 100).toFixed(1));
+}
+
 function buildRecommendations(input: {
   gaps: CoverageFeatureResult[];
   ambiguities: CoverageFeatureResult[];
   requirementResults: RequirementCoverageResult[];
   allFeatures: NormalizedFeature[];
   featureMapPath: string | null;
+  integrity: CoverageIntegrity;
+  notExecutedFeatures: number;
+  failedFeatures: number;
+  executedFeatures: number;
+  consideredFeatures: number;
+  executionRate: number;
+  passRate: number;
+  semanticReviewCount: number;
 }): string[] {
   const recommendations: string[] = [];
-  const { gaps, ambiguities, requirementResults, allFeatures, featureMapPath } = input;
+  const {
+    gaps,
+    ambiguities,
+    requirementResults,
+    allFeatures,
+    featureMapPath,
+    integrity,
+    notExecutedFeatures,
+    failedFeatures,
+    executedFeatures,
+    consideredFeatures,
+    executionRate,
+    passRate,
+    semanticReviewCount
+  } = input;
+  if (integrity.issueCount > 0) {
+    recommendations.push(
+      `数据完整性存在 ${integrity.issueCount} 个问题（重复 ID、孤立用例关联或缺失需求关联），请先修复后再评估覆盖率，避免覆盖率虚高。`
+    );
+  }
   if (allFeatures.length === 0) {
     recommendations.push(
       "功能地图为空：先运行 autoqa explore 生成 feature-map.json，或提供已登录采集的页面基线。"
@@ -144,10 +220,349 @@ function buildRecommendations(input: {
       `需求 ${notObserved.map((requirement) => requirement.id).join("、")} 未在页面基线观测到：可能是入口折叠、权限不可见、路由未覆盖或需求为后端能力。`
     );
   }
+  if (semanticReviewCount > 0) {
+    recommendations.push(
+      `有 ${semanticReviewCount} 条语义匹配建议待人工审核（未自动计入覆盖率），审核确认后才能标记 confirmed 重新分析。`
+    );
+  }
+  if (notExecutedFeatures > 0) {
+    recommendations.push(
+      `有 ${notExecutedFeatures} 个已映射功能缺少执行记录：当前执行覆盖率 ${executionRate}%（${executedFeatures}/${consideredFeatures}），应补充实际执行。`
+    );
+  }
+  if (failedFeatures > 0) {
+    recommendations.push(
+      `有 ${failedFeatures} 个已映射功能最近执行未通过或阻塞：当前测试通过覆盖率 ${passRate}%，请优先处理失败用例。`
+    );
+  }
   if (featureMapPath && allFeatures.length === 0) {
     recommendations.push("建议扩大 --max-pages/--max-depth 或启用 --expand-menus 后重新采集功能地图。");
   }
   return recommendations;
+}
+
+function buildIntegrity(
+  rawRequirements: CoverageRequirement[],
+  rawCases: CoverageCase[]
+): {
+  integrity: CoverageIntegrity;
+  uniqueRequirements: CoverageRequirement[];
+  uniqueCases: CoverageCase[];
+  missingByRequirement: Map<string, string[]>;
+} {
+  const issues: CoverageIntegrityIssue[] = [];
+  const duplicateRequirementIds: string[] = [];
+  const duplicateCaseIds: string[] = [];
+  const uniqueRequirements: CoverageRequirement[] = [];
+  const requirementIndexById = new Map<string, number>();
+  const seenRequirementIds = new Set<string>();
+  rawRequirements.forEach((requirement, index) => {
+    if (seenRequirementIds.has(requirement.id)) {
+      if (!duplicateRequirementIds.includes(requirement.id)) {
+        duplicateRequirementIds.push(requirement.id);
+        issues.push({
+          code: "DUPLICATE_REQUIREMENT_ID",
+          severity: "warning",
+          message: `需求 ID 重复：${requirement.id}（第 ${index + 1} 条已忽略）`,
+          requirementId: requirement.id,
+          path: `requirements[${index}].id`
+        });
+      }
+      return;
+    }
+    seenRequirementIds.add(requirement.id);
+    requirementIndexById.set(requirement.id, index);
+    uniqueRequirements.push(requirement);
+  });
+
+  const uniqueCases: CoverageCase[] = [];
+  const caseIndexById = new Map<string, number>();
+  const seenCaseIds = new Set<string>();
+  rawCases.forEach((caseItem, index) => {
+    if (seenCaseIds.has(caseItem.id)) {
+      if (!duplicateCaseIds.includes(caseItem.id)) {
+        duplicateCaseIds.push(caseItem.id);
+        issues.push({
+          code: "DUPLICATE_CASE_ID",
+          severity: "warning",
+          message: `用例 ID 重复：${caseItem.id}（第 ${index + 1} 条已忽略）`,
+          caseId: caseItem.id,
+          path: `cases[${index}].id`
+        });
+      }
+      return;
+    }
+    seenCaseIds.add(caseItem.id);
+    caseIndexById.set(caseItem.id, index);
+    uniqueCases.push(caseItem);
+  });
+
+  const caseIdSet = new Set(uniqueCases.map((caseItem) => caseItem.id));
+  const requirementIdSet = new Set(uniqueRequirements.map((requirement) => requirement.id));
+  const orphanCaseIds: string[] = [];
+  const missingRequirementIds: string[] = [];
+  const requirementsWithMissingCases: Array<{
+    requirementId: string;
+    missingCaseIds: string[];
+  }> = [];
+  const missingByRequirement = new Map<string, string[]>();
+
+  for (const requirement of uniqueRequirements) {
+    const missing: string[] = [];
+    const index = requirementIndexById.get(requirement.id) ?? 0;
+    for (const caseId of requirement.cases ?? []) {
+      if (caseIdSet.has(caseId)) continue;
+      missing.push(caseId);
+      if (!orphanCaseIds.includes(caseId)) orphanCaseIds.push(caseId);
+      issues.push({
+        code: "ORPHAN_REQUIREMENT_CASE",
+        severity: "error",
+        message: `需求 ${requirement.id} 关联了不存在的用例 ${caseId}`,
+        requirementId: requirement.id,
+        caseId,
+        path: `requirements[${index}].cases`
+      });
+    }
+    if (missing.length > 0) {
+      missingByRequirement.set(requirement.id, missing);
+      requirementsWithMissingCases.push({
+        requirementId: requirement.id,
+        missingCaseIds: missing
+      });
+    }
+  }
+
+  for (const caseItem of uniqueCases) {
+    if (typeof caseItem.req !== "string" || caseItem.req.length === 0) continue;
+    if (requirementIdSet.has(caseItem.req)) continue;
+    if (!missingRequirementIds.includes(caseItem.req)) {
+      missingRequirementIds.push(caseItem.req);
+    }
+    const index = caseIndexById.get(caseItem.id) ?? 0;
+    issues.push({
+      code: "MISSING_REQUIREMENT",
+      severity: "error",
+      message: `用例 ${caseItem.id} 关联了不存在的需求 ${caseItem.req}`,
+      requirementId: caseItem.req,
+      caseId: caseItem.id,
+      path: `cases[${index}].req`
+    });
+  }
+
+  const integrity: CoverageIntegrity = {
+    valid: issues.length === 0,
+    issueCount: issues.length,
+    issues,
+    duplicateRequirementIds,
+    duplicateCaseIds,
+    missingRequirementIds,
+    orphanCaseIds,
+    requirementsWithMissingCases
+  };
+  return { integrity, uniqueRequirements, uniqueCases, missingByRequirement };
+}
+
+function toCaseMatch(
+  record: CaseRecord,
+  score: number,
+  matchSource: CaseMatchSource
+): CoverageCaseMatch {
+  return {
+    id: record.id,
+    title: record.title,
+    score: Number(score.toFixed(3)),
+    lastResult: record.lastResult,
+    req: record.req,
+    matchSource,
+    executed: record.executed,
+    outcome: record.outcome
+  };
+}
+
+function evaluateCaseMatch(
+  feature: NormalizedFeature,
+  record: CaseRecord,
+  aliases: Record<string, string[] | string>
+): { score: number; matchSource: CaseMatchSource } {
+  let score = maxSimilarityToParts(feature.label, record.caseParts, aliases);
+  let matchSource: CaseMatchSource = "case";
+  const consider = (value: number, source: CaseMatchSource): void => {
+    if (value > score + 1e-9) {
+      score = value;
+      matchSource = source;
+    }
+  };
+  consider(maxSimilarityToParts(feature.label, record.stepParts, aliases) * 0.95, "steps");
+  consider(maxSimilarityToParts(feature.label, record.assertionParts, aliases) * 0.9, "assertions");
+  consider(maxSimilarityToParts(feature.label, record.reqParts, aliases) * 0.82, "requirement");
+  consider(maxSimilarityToParts(feature.label, record.executionParts, aliases) * 0.78, "execution");
+  return { score, matchSource };
+}
+
+function matchSourceLabel(source: CaseMatchSource): string {
+  switch (source) {
+    case "steps":
+      return "用例步骤";
+    case "assertions":
+      return "用例断言";
+    case "requirement":
+      return "关联需求文本";
+    case "execution":
+      return "执行备注";
+    case "semantic":
+      return "语义映射";
+    default:
+      return "用例文本";
+  }
+}
+
+function applySemanticPass(input: {
+  suggestions: CoverageOptions["semanticSuggestions"];
+  semanticThreshold: number;
+  featureResults: CoverageFeatureResult[];
+  cases: CaseRecord[];
+}): CoverageSemanticSummary {
+  const suggestions = input.suggestions ?? [];
+  const semantic: CoverageSemanticSummary = {
+    suggestionCount: suggestions.length,
+    acceptedCount: 0,
+    reviewCount: 0,
+    rejectedCount: 0,
+    accepted: [],
+    reviewQueue: [],
+    rejected: []
+  };
+  const featureResultById = new Map(input.featureResults.map((feature) => [feature.id, feature]));
+  const caseRecordById = new Map(input.cases.map((record) => [record.id, record]));
+
+  for (const rawSuggestion of suggestions) {
+    const suggestion = normalizeSemanticSuggestion(rawSuggestion);
+    if (!suggestion) {
+      const fallback = rawSuggestion as unknown as Record<string, unknown> | null;
+      semantic.rejectedCount += 1;
+      semantic.rejected.push({
+        featureId: typeof fallback?.featureId === "string" ? fallback.featureId : "",
+        featureLabel: "",
+        featureStatus: null,
+        caseId: typeof fallback?.caseId === "string" ? fallback.caseId : "",
+        caseTitle: null,
+        confidence: 0,
+        reason: "语义匹配建议格式无效或置信度不在 0-1 范围内",
+        decision: "rejected",
+        priority: "low"
+      });
+      continue;
+    }
+    const feature = featureResultById.get(suggestion.featureId);
+    const caseRecord = caseRecordById.get(suggestion.caseId);
+    if (!feature) {
+      semantic.rejectedCount += 1;
+      semantic.rejected.push({
+        featureId: suggestion.featureId,
+        featureLabel: "(未找到功能)",
+        featureStatus: null,
+        caseId: suggestion.caseId,
+        caseTitle: caseRecord?.title ?? null,
+        confidence: suggestion.confidence,
+        reason: `功能 ${suggestion.featureId} 不在当前考虑的基线功能中`,
+        decision: "rejected",
+        priority: "low"
+      });
+      continue;
+    }
+    if (!caseRecord) {
+      semantic.rejectedCount += 1;
+      semantic.rejected.push({
+        featureId: suggestion.featureId,
+        featureLabel: feature.label,
+        featureStatus: feature.status,
+        caseId: suggestion.caseId,
+        caseTitle: null,
+        confidence: suggestion.confidence,
+        reason: `用例 ${suggestion.caseId} 不存在，无法建立映射`,
+        decision: "rejected",
+        priority: "low"
+      });
+      continue;
+    }
+
+    if (suggestion.confirmed === true) {
+      semantic.acceptedCount += 1;
+      semantic.accepted.push({
+        featureId: feature.id,
+        featureLabel: feature.label,
+        caseId: caseRecord.id,
+        caseTitle: caseRecord.title,
+        confidence: suggestion.confidence,
+        reason: suggestion.reason ?? "人工确认语义映射",
+        source: suggestion.source ?? "semantic"
+      });
+      if (feature.status !== "COVERED") {
+        const semanticMatch = toCaseMatch(caseRecord, suggestion.confidence, "semantic");
+        feature.status = "MAPPED";
+        feature.reason = `人工确认语义映射到用例 ${caseRecord.id}（置信度 ${suggestion.confidence.toFixed(2)}）`;
+        feature.bestCase = semanticMatch;
+        feature.caseMatches = [
+          semanticMatch,
+          ...feature.caseMatches.filter((match) => match.id !== caseRecord.id)
+        ].slice(0, 5);
+      }
+      continue;
+    }
+
+    const reviewItem: SemanticReviewItem = {
+      featureId: feature.id,
+      featureLabel: feature.label,
+      featureStatus: feature.status,
+      caseId: caseRecord.id,
+      caseTitle: caseRecord.title,
+      confidence: suggestion.confidence,
+      reason: suggestion.reason ?? "语义匹配建议待人工确认",
+      decision: "review",
+      priority: suggestion.confidence >= input.semanticThreshold ? "high" : "low"
+    };
+    semantic.reviewCount += 1;
+    semantic.reviewQueue.push(reviewItem);
+  }
+  return semantic;
+}
+
+function applyExecutionEvaluation(
+  featureResults: CoverageFeatureResult[],
+  cases: CaseRecord[],
+  thresholds: CoverageThresholds
+): void {
+  const caseRecordById = new Map(cases.map((record) => [record.id, record]));
+  for (const feature of featureResults) {
+    const mapped = feature.status === "COVERED" || feature.status === "MAPPED";
+    if (!mapped || !feature.bestCase) {
+      feature.executed = false;
+      feature.passed = false;
+      feature.executionStatus = "not-mapped";
+      feature.executionResult = null;
+      feature.matchedCaseIds = [];
+      continue;
+    }
+    const bestCase = feature.bestCase;
+    const record = caseRecordById.get(bestCase.id);
+    const executed = record ? record.executed : bestCase.executed;
+    const outcome = record ? record.outcome : bestCase.outcome;
+    feature.executed = executed;
+    feature.passed = executed && outcome === "passed";
+    feature.executionStatus = !executed
+      ? "not-executed"
+      : outcome === "passed"
+        ? "passed"
+        : outcome === "failed"
+          ? "failed"
+          : "unknown";
+    feature.executionResult = record ? record.lastResult : bestCase.lastResult;
+    const matched = new Set<string>([bestCase.id]);
+    for (const match of feature.caseMatches) {
+      if (match.score >= thresholds.mapped) matched.add(match.id);
+    }
+    feature.matchedCaseIds = Array.from(matched);
+  }
 }
 
 export function analyzeCoverageGap(input: AnalyzeCoverageInput): CoverageReport {
@@ -164,28 +579,35 @@ export function analyzeCoverageGap(input: AnalyzeCoverageInput): CoverageReport 
 
   const rawRequirements = requirementList(input.requirements);
   const rawCases = caseList(input.cases);
+  const { integrity, uniqueRequirements, uniqueCases, missingByRequirement } = buildIntegrity(
+    rawRequirements,
+    rawCases
+  );
+  const caseIdSet = new Set(uniqueCases.map((caseItem) => caseItem.id));
 
   // Merge requirement links from both sides: requirement.cases and case.req.
+  // Only case ids that actually exist in the case library count as linked cases.
   const caseIdsByRequirement = new Map<string, string[]>();
-  for (const caseItem of rawCases) {
+  for (const caseItem of uniqueCases) {
     if (!caseItem.req) continue;
     const list = caseIdsByRequirement.get(caseItem.req) ?? [];
     list.push(caseItem.id);
     caseIdsByRequirement.set(caseItem.req, list);
   }
-  const mergedRequirements: CoverageRequirement[] = rawRequirements.map((requirement) => {
+  const mergedRequirements: CoverageRequirement[] = uniqueRequirements.map((requirement) => {
+    const declaredExisting = (requirement.cases ?? []).filter((caseId) => caseIdSet.has(caseId));
     const linked = new Set([
-      ...(requirement.cases ?? []),
+      ...declaredExisting,
       ...(caseIdsByRequirement.get(requirement.id) ?? [])
     ]);
     return { ...requirement, cases: Array.from(linked) };
   });
 
   const requirementRecords: RequirementRecord[] = mergedRequirements.map((requirement) =>
-    makeRequirementRecord(requirement, [])
+    makeRequirementRecord(requirement, missingByRequirement.get(requirement.id) ?? [])
   );
   const requirementById = new Map(requirementRecords.map((record) => [record.id, record]));
-  const cases: CaseRecord[] = rawCases.map((caseItem) =>
+  const cases: CaseRecord[] = uniqueCases.map((caseItem) =>
     toCaseRecord(caseItem, caseItem.req ? requirementById.get(caseItem.req) : undefined)
   );
   const requirements = requirementRecords;
@@ -200,22 +622,8 @@ export function analyzeCoverageGap(input: AnalyzeCoverageInput): CoverageReport 
   for (const feature of considered) {
     const caseMatches: CoverageCaseMatch[] = cases
       .map((caseRecord) => {
-        let score = maxSimilarityToParts(feature.label, caseRecord.caseParts, aliases);
-        score = Math.max(
-          score,
-          maxSimilarityToParts(feature.label, caseRecord.reqParts, aliases) * 0.82
-        );
-        score = Math.max(
-          score,
-          maxSimilarityToParts(feature.label, caseRecord.executionParts, aliases) * 0.78
-        );
-        return {
-          id: caseRecord.id,
-          title: caseRecord.title,
-          score: Number(score.toFixed(3)),
-          lastResult: caseRecord.lastResult,
-          req: caseRecord.req
-        };
+        const { score, matchSource } = evaluateCaseMatch(feature, caseRecord, aliases);
+        return toCaseMatch(caseRecord, score, matchSource);
       })
       .filter((match) => match.score >= thresholds.ambiguous)
       .sort((a, b) => b.score - a.score);
@@ -252,7 +660,7 @@ export function analyzeCoverageGap(input: AnalyzeCoverageInput): CoverageReport 
     let reason: string;
     if (bestCase && bestCase.score >= thresholds.covered) {
       status = "COVERED";
-      reason = `用例文本相似度 ${bestCase.score.toFixed(2)}`;
+      reason = `${matchSourceLabel(bestCase.matchSource)}相似度 ${bestCase.score.toFixed(2)}`;
     } else if (
       bestRequirement &&
       bestRequirement.score >= thresholds.covered &&
@@ -296,9 +704,22 @@ export function analyzeCoverageGap(input: AnalyzeCoverageInput): CoverageReport 
       bestRequirement,
       caseMatches: caseMatches.slice(0, 5),
       requirementMatches: reqMatches.slice(0, 5),
-      source: feature.source
+      source: feature.source,
+      matchedCaseIds: [],
+      executed: false,
+      passed: false,
+      executionStatus: "not-mapped",
+      executionResult: null
     });
   }
+
+  const semantic = applySemanticPass({
+    suggestions: options.semanticSuggestions,
+    semanticThreshold: options.semanticThreshold ?? DEFAULT_SEMANTIC_THRESHOLD,
+    featureResults,
+    cases
+  });
+  applyExecutionEvaluation(featureResults, cases, thresholds);
 
   const gapStatuses = new Set<CoverageStatus>(["GAP", "REQUIREMENT_WITHOUT_CASE"]);
   const gaps = featureResults.filter((feature) => gapStatuses.has(feature.status));
@@ -312,13 +733,15 @@ export function analyzeCoverageGap(input: AnalyzeCoverageInput): CoverageReport 
       best: 0,
       features: []
     };
-    const withoutCases = (requirement.cases ?? []).length === 0;
+    const caseCount = (requirement.cases ?? []).length;
+    const withoutCases = caseCount === 0;
     const notObserved = !withoutCases && scoreInfo.best < thresholds.requirement;
     return {
       id: requirement.id,
       title: requirement.title,
       source: requirement.source ?? "",
-      caseCount: (requirement.cases ?? []).length,
+      caseCount,
+      missingCaseIds: requirement.missingCaseIds,
       withoutCases,
       observedInBaseline: scoreInfo.best >= thresholds.requirement,
       notObserved,
@@ -336,6 +759,18 @@ export function analyzeCoverageGap(input: AnalyzeCoverageInput): CoverageReport 
     (feature) => feature.status === "REQUIREMENT_WITHOUT_CASE"
   ).length;
   const gap = featureResults.filter((feature) => feature.status === "GAP").length;
+  const executedFeatures = featureResults.filter((feature) => feature.executed).length;
+  const passedFeatures = featureResults.filter((feature) => feature.passed).length;
+  const failedFeatures = featureResults.filter(
+    (feature) => feature.executionStatus === "failed"
+  ).length;
+  const notExecutedFeatures = featureResults.filter(
+    (feature) => feature.executionStatus === "not-executed"
+  ).length;
+  const mappingRate = percent(covered + mapped, considered.length);
+  const strictMappingRate = percent(covered, considered.length);
+  const executionRate = percent(executedFeatures, considered.length);
+  const passRate = percent(passedFeatures, considered.length);
 
   const generatedAt = (options.now ?? (() => new Date()))().toISOString();
   return {
@@ -358,26 +793,43 @@ export function analyzeCoverageGap(input: AnalyzeCoverageInput): CoverageReport 
       ambiguous,
       requirementWithoutCase,
       gaps: gaps.length,
-      coverageRate: considered.length
-        ? Number((((covered + mapped) / considered.length) * 100).toFixed(1))
-        : 0,
-      strictCoverageRate: considered.length
-        ? Number(((covered / considered.length) * 100).toFixed(1))
-        : 0,
+      coverageRate: mappingRate,
+      strictCoverageRate: strictMappingRate,
+      mappingRate,
+      strictMappingRate,
+      executedFeatures,
+      notExecutedFeatures,
+      failedFeatures,
+      passedFeatures,
+      executionRate,
+      passRate,
       requirementCount: requirements.length,
       requirementsWithoutCases: requirementResults.filter((item) => item.withoutCases).length,
-      requirementsNotObserved: requirementResults.filter((item) => item.notObserved).length
+      requirementsNotObserved: requirementResults.filter((item) => item.notObserved).length,
+      integrityIssues: integrity.issueCount,
+      semanticReviewCount: semantic.reviewQueue.length,
+      semanticAcceptedCount: semantic.accepted.length
     },
     features: featureResults,
     gaps,
     ambiguities,
     requirements: requirementResults,
+    integrity,
+    semantic,
     recommendations: buildRecommendations({
       gaps,
       ambiguities,
       requirementResults,
       allFeatures,
-      featureMapPath: options.featureMapPath ?? null
+      featureMapPath: options.featureMapPath ?? null,
+      integrity,
+      notExecutedFeatures,
+      failedFeatures,
+      executedFeatures,
+      consideredFeatures: considered.length,
+      executionRate,
+      passRate,
+      semanticReviewCount: semantic.reviewQueue.length
     }),
     existingCaseIds: cases.map((caseRecord) => caseRecord.id)
   };
@@ -408,22 +860,97 @@ function inferPriority(feature: CoverageFeatureResult): "P0" | "P1" | "P2" | "P3
   return "P2";
 }
 
-function inferRisk(feature: CoverageFeatureResult): CoverageRisk {
-  const text = `${feature.label} ${feature.route} ${feature.href} ${feature.method ?? ""}`;
-  if (/(删除|移除|清空|下架|取消|delete|remove|reset)/i.test(text)) return "high-write";
-  if (/(提交|审批|发布|保存|新增|编辑|导入|上传|创建|submit|review|publish|save|add|edit|import|upload)/i.test(text)) {
-    return "write";
-  }
-  return "read-only";
-}
+const HIGH_WRITE_PATTERN =
+  /(删除|移除|清空|下架|取消|注销|作废|撤销|delete|destroy|drop|purge|remove|reset)/i;
+const WRITE_PATTERN =
+  /(提交|审批|审核|发布|保存|新增|新建|添加|编辑|修改|更新|导入|上传|创建|启用|禁用|停用|绑定|解绑|授权|收回|submit|approve|review|publish|save|create|update|add|edit|import|upload|enable|disable|bind|unbind)/i;
+const UNKNOWN_ACTION_PATTERN =
+  /(确认|执行|同步|发送|处理|操作|运行|开始|完成|confirm|execute|sync|send|process|run|start)/i;
+const READ_ONLY_PATTERN =
+  /(查询|搜索|检索|筛选|过滤|查看|详情|预览|导出|下载|刷新|加载|展开|折叠|切换|进入|跳转|返回|打开|search|query|filter|view|detail|preview|export|download|refresh|reload|expand|collapse|switch|open|goto)/i;
 
 function toDslRisk(risk: CoverageRisk): SuggestedDslRisk {
   if (risk === "read-only") return "safe";
-  if (risk === "write") return "caution";
-  return "destructive";
+  if (risk === "high-write") return "destructive";
+  return "caution";
 }
 
-function buildSupplementSteps(feature: CoverageFeatureResult): string[] {
+function extractHttpMethod(feature: {
+  label?: string;
+  type?: string;
+  method?: string | null;
+}): string | null {
+  if (typeof feature.method === "string" && feature.method.trim().length > 0) {
+    return feature.method.trim().toUpperCase();
+  }
+  const label = feature.label ?? "";
+  const match = /^\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+/i.exec(label);
+  if (match?.[1]) return match[1].toUpperCase();
+  return null;
+}
+
+/**
+ * Conservative risk policy for supplemental candidates:
+ * - unknown operations / buttons default to `unknown` (DSL risk caution)
+ * - only explicitly verified read-only operations may be auto-executable
+ * - every write/high-write/unknown candidate requires human approval
+ */
+export function assessRisk(
+  feature: Pick<CoverageFeatureResult, "label" | "type" | "route" | "href" | "method" | "selector">
+): RiskAssessment {
+  const make = (risk: CoverageRisk, reason: string): RiskAssessment => ({
+    risk,
+    dslRisk: toDslRisk(risk),
+    autoExecutable: risk === "read-only",
+    requiresApproval: risk !== "read-only",
+    reason
+  });
+  const label = feature.label ?? "";
+  const contextText = `${label} ${feature.route ?? ""} ${feature.href ?? ""} ${feature.selector ?? ""}`;
+  if (HIGH_WRITE_PATTERN.test(contextText)) {
+    return make("high-write", "匹配高危写操作关键词，可能删除/清空/取消业务数据");
+  }
+  if (WRITE_PATTERN.test(contextText)) {
+    return make("write", "匹配写操作关键词，会变更业务数据或状态");
+  }
+  const method = extractHttpMethod(feature);
+  if (method) {
+    if (method === "DELETE") return make("high-write", "接口方法 DELETE 会删除数据");
+    if (["POST", "PUT", "PATCH"].includes(method)) {
+      return make("write", `接口方法 ${method} 会写入或更新数据`);
+    }
+    if (["GET", "HEAD", "OPTIONS"].includes(method)) {
+      return make("read-only", `接口方法 ${method} 为只读查询`);
+    }
+    return make("unknown", `接口方法 ${method} 未识别，默认按需人工确认处理`);
+  }
+  if (UNKNOWN_ACTION_PATTERN.test(label)) {
+    return make("unknown", "操作语义不明确（如确认/执行/同步/发送/处理），默认按需人工确认处理");
+  }
+  if (READ_ONLY_PATTERN.test(label)) {
+    return make("read-only", "匹配明确的只读操作关键词");
+  }
+  switch (feature.type) {
+    case "upload":
+      return make("write", "上传操作会写入文件或业务数据");
+    case "download":
+      return make("read-only", "下载操作不会改变业务状态");
+    case "menu":
+    case "tab":
+    case "link":
+      return make("read-only", "导航/切换类控件，不直接写入业务数据");
+    case "api":
+      return make("unknown", "接口方法未知，默认按需人工确认处理");
+    case "input":
+      return make("unknown", "输入/筛选控件可能触发查询或写入，操作后果需确认");
+    case "button":
+      return make("unknown", "按钮语义未识别，默认按 caution 处理，不自动执行");
+    default:
+      return make("unknown", "控件类型与语义未识别，默认按需人工确认处理");
+  }
+}
+
+function buildSupplementSteps(feature: CoverageFeatureResult, assessment: RiskAssessment): string[] {
   const route = feature.route || feature.href || "目标页面";
   const label = feature.label || "未命名控件";
   const type = feature.type;
@@ -439,12 +966,13 @@ function buildSupplementSteps(feature: CoverageFeatureResult): string[] {
     steps.push(`切换到其他页签后再次切回。预期：「${label}」数据恢复且筛选/选中状态符合产品规则。`);
     steps.push("刷新后重新进入。预期：页签或内容持久化状态正确。");
   } else if (type === "button") {
-    const risk = inferRisk(feature);
     steps.push(`打开 ${route}，定位按钮「${label}」。预期：按钮可见；若禁用，先确认禁用原因符合需求。`);
-    if (risk === "read-only") {
+    if (assessment.risk === "read-only") {
       steps.push(`点击「${label}」。预期：打开面板/弹窗或刷新数据，无接口 4xx/5xx 和控制台错误。`);
     } else {
-      steps.push(`在可回退环境点击「${label}」；如出现二次确认，先执行「取消」。预期：不产生非预期写入。`);
+      steps.push(
+        `风险判定为 ${assessment.risk}（${assessment.reason}）。执行前需人工批准：在可回退环境点击「${label}」；如出现二次确认，先执行「取消」。预期：不产生非预期写入。`
+      );
       steps.push("使用可清理的独立测试数据完成一次正向操作；如产生缺陷证据则保留。预期：提交反馈、状态变化与权限规则一致。");
     }
     steps.push("刷新或重新进入页面。预期：界面状态与后台数据一致。");
@@ -459,9 +987,10 @@ function buildSupplementSteps(feature: CoverageFeatureResult): string[] {
     steps.push("登录态点击下载。预期：触发 download 事件并落盘，文件内容与列表记录一致。");
     steps.push("未登录或低权限账号访问同一下载 URL（若环境允许）。预期：鉴权拦截，不得越权下载。");
   } else if (type === "api") {
+    const method = extractHttpMethod(feature) ?? "GET";
     const apiText = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+/i.test(label)
       ? label
-      : `${feature.method ?? "GET"} ${label}`;
+      : `${method} ${label}`;
     steps.push(`使用当前合法登录态调用 ${apiText}。预期：HTTP 状态与业务状态均成功。`);
     steps.push("检查响应结构和关键字段。预期：字段、分页/统计口径与页面一致。");
     steps.push("使用无权限/其他租户账号重复调用（若测试数据允许）。预期：后端鉴权拦截，不返回越权数据。");
@@ -508,7 +1037,7 @@ export function generateSupplementalCases(
         ? feature.bestRequirement.id
         : null;
     const typeLabel = TYPE_LABELS[feature.type] ?? feature.type;
-    const risk = inferRisk(feature);
+    const assessment = assessRisk(feature);
     return {
       id: nextId(),
       title: `补测：${feature.label || "未命名控件"}（${typeLabel}）`,
@@ -519,10 +1048,12 @@ export function generateSupplementalCases(
       sourceFeature: feature.id,
       sourceRoute: feature.route,
       sourceType: feature.type,
-      risk,
-      dslRisk: toDslRisk(risk),
-      autoExecutable: risk === "read-only",
-      steps: buildSupplementSteps(feature),
+      risk: assessment.risk,
+      dslRisk: assessment.dslRisk,
+      autoExecutable: assessment.autoExecutable,
+      requiresApproval: assessment.requiresApproval,
+      riskReason: assessment.reason,
+      steps: buildSupplementSteps(feature, assessment),
       lastResult: "PENDING"
     };
   });

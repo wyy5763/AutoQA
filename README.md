@@ -2,7 +2,7 @@
 
 AI-driven Web testing agent built around **Ego as the primary browser execution engine**.
 
-> Status: P1 (live Ego integration), P2 (Intelligent Explorer), P3 + P3.1/P3.2/P3.2.2 (execution engine, safety foundations, execution hardening, diagnosis correlation, event attribution), P4 (network/console event capture + failure diagnosis), P4.1 (self-contained HTML report) and P5 (coverage-gap analysis + dry-run supplemental cases) are working. AutoQA can validate strict Test DSL v0.3 cases, apply risk policy and secret redaction, drive a real Ego browser through expanded actions, mask sensitive fields in screenshot evidence, read semantic snapshots, capture network/console events over CDP with accurate step attribution, diagnose failures deterministically, explore a multi-page site into a persisted feature map, persist run results/events/history, render a readable HTML report, and analyze feature/requirement/case coverage gaps and generate dry-run supplemental candidates.
+> Status: P1 (live Ego integration), P2 (Intelligent Explorer), P3 + P3.1/P3.2/P3.2.2 (execution engine, safety foundations, execution hardening, diagnosis correlation, event attribution), P4 (network/console event capture + failure diagnosis), P4.1 (self-contained HTML report), P5 (coverage-gap analysis + dry-run supplemental cases) and P5.1 (three coverage dimensions, step/assertion matching, integrity validation, advisory semantic matching, conservative risk policy) are working. AutoQA can validate strict Test DSL v0.3 cases, apply risk policy and secret redaction, drive a real Ego browser through expanded actions, mask sensitive fields in screenshot evidence, read semantic snapshots, capture network/console events over CDP with accurate step attribution, diagnose failures deterministically, explore a multi-page site into a persisted feature map, persist run results/events/history, render a readable HTML report, and analyze feature/requirement/case coverage gaps, validate requirement/case link integrity and generate dry-run supplemental candidates.
 
 ## Product principles
 
@@ -86,9 +86,10 @@ src/
   coverage/
     types.ts     # coverage report / supplemental candidate data model
     matching.ts  # label normalization, similarity, noise filter, feature flattening
-    engine.ts    # coverage-gap analysis + supplemental candidate generation
+    engine.ts    # coverage-gap analysis, integrity validation, execution dimensions, risk assessment, semantic gate
+    semantic.ts  # advisory semantic matching prompt builder + suggestion validation
     markdown.ts  # Chinese Markdown gap/candidate reports
-    io.ts        # feature map / requirements / case directory / alias loaders
+    io.ts        # feature map / requirements / case directory / alias / semantic suggestion loaders
     index.ts     # public coverage module exports
   cli/           # `autoqa doctor` / `validate` / `run` / `report` / `explore` / `coverage` / `supplement`
 schemas/
@@ -288,14 +289,17 @@ Safety filters skip non-HTTP links, asset/download extensions, and destructive/l
 
 See [docs/test-case-dsl.md](docs/test-case-dsl.md) for the full DSL v0.3 reference.
 
-## Coverage gap analysis and supplemental cases (P5)
+## Coverage gap analysis and supplemental cases (P5 / P5.1)
 
 `src/coverage/` ports tester-bak's coverage workflow into AutoQA without browser dependencies:
 
-- **`autoqa coverage`** compares a feature map (from `autoqa explore` or legacy `page-baseline.json`), requirements (`test-matrix.json` or requirements JSON) and test cases (AutoQA DSL JSON, matrix files, or recursive case directories). It normalizes labels, applies token similarity with aliases/exclusions, filters noise features, and classifies every feature as `COVERED`, `MAPPED`, `AMBIGUOUS`, `GAP`, or `REQUIREMENT_WITHOUT_CASE`. Requirement links from `requirement.cases` and `case.req` are merged bidirectionally, and requirement-side flags `withoutCases` / `notObserved` are reported.
-- **`autoqa supplement`** consumes a `coverage-gap.json` (or runs the analysis directly) and generates `CANDIDATE` / `PENDING` cases with `TC-SUP-xxx` ids, priority, requirement link, risk (`read-only` / `write` / `high-write`), DSL risk suggestion (`safe` / `caution` / `destructive`), `autoExecutable` flag and 3–5 numbered steps (including upload security probes and download auth checks).
+- **`autoqa coverage`** compares a feature map (from `autoqa explore` or legacy `page-baseline.json`), requirements (`test-matrix.json` or requirements JSON) and test cases (AutoQA DSL JSON, matrix files, or recursive case directories). It normalizes labels, applies token similarity with aliases/exclusions, extracts case step/assertion texts (`stepTexts`/`assertionTexts`), filters noise features, and classifies every feature as `COVERED`, `MAPPED`, `AMBIGUOUS`, `GAP`, or `REQUIREMENT_WITHOUT_CASE`. Requirement links from `requirement.cases` and `case.req` are merged bidirectionally, and requirement-side flags `withoutCases` / `notObserved` are reported.
+- **Three coverage dimensions (P5.1)**: the report separates feature **mapping** coverage (`mappingRate`/`strictMappingRate`), test **execution** coverage (`executionRate`, `executedFeatures`, `notExecutedFeatures`) and test **pass** coverage (`passRate`, `passedFeatures`, `failedFeatures`) based on matched case `lastResult`/`executions[]`; each feature exposes `executed`, `passed`, `executionStatus` and `matchedCaseIds`.
+- **Integrity validation (P5.1)**: detects orphan requirement→case links, missing requirement ids from `case.req`, duplicate requirement/case ids (`integrity.issues` with stable codes); missing case ids no longer count toward a requirement's `caseCount`/`withoutCases`, preventing inflated coverage.
+- **Advisory semantic matching (P5.1)**: `--semantic-suggestions <file>` (or `CoverageOptions.semanticSuggestions`) accepts structured AI suggestions with confidence/reason; unconfirmed suggestions only enter `semantic.reviewQueue` (high priority when `confidence >= semanticThreshold`, default `0.8`) and never change coverage, while `confirmed: true` human-approved suggestions promote a feature to `MAPPED` (never directly `COVERED`) with `matchSource: "semantic"`. `renderSemanticMatchingPrompt()` builds the AI prompt and `SemanticMatcher` is the provider interface.
+- **`autoqa supplement`** consumes a `coverage-gap.json` (or runs the analysis directly) and generates `CANDIDATE` / `PENDING` cases with `TC-SUP-xxx` ids, priority, requirement link, risk (`read-only` / `write` / `high-write` / `unknown`), DSL risk suggestion (`safe` / `caution` / `destructive`), `autoExecutable`, `requiresApproval`, `riskReason` and 3–5 numbered steps (including upload security probes and download auth checks). Unknown operations default to `unknown`/caution; only verified read-only patterns are auto-executable; write/high-write/unknown require human approval.
 - Outputs are JSON + Chinese Markdown (`coverage-gap.{json,md}`, `supplemental-cases.{json,md}`). Default thresholds: covered `0.72`, mapped `0.55`, ambiguous `0.45`, requirement `0.6`.
-- **Safety**: candidate generation is dry-run only and never modifies case files or matrices; write/high-write candidates are not auto-executed; candidates are never counted as coverage and need human review.
+- **Safety**: candidate generation is dry-run only and never modifies case files or matrices; write/high-write/unknown candidates are not auto-executed; candidates are never counted as coverage and need human review.
 
 See [docs/coverage.md](docs/coverage.md) for the full data model, options and matching rules.
 
@@ -319,6 +323,7 @@ See [docs/coverage.md](docs/coverage.md) for the full data model, options and ma
 - [x] P4 Network/Console Inspector, normalized TestEvent model and deterministic failure diagnosis
 - [x] P4.1 HTML test report (`autoqa report`, steps/assertions/evidence/events/diagnosis)
 - [x] P5 Coverage-gap analysis and dry-run supplemental candidates (`autoqa coverage`, `autoqa supplement`, `src/coverage/`)
+- [x] P5.1 Coverage accuracy upgrade (mapping/execution/pass dimensions, step/assertion matching, integrity validation, advisory semantic matching with human confirmation gate, conservative risk policy)
 - [ ] Agent orchestration (P6–P8: judgment integration, six-stage workflow, knowledge base)
 
 ## Safety and correctness

@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   analyzeCoverageGap,
+  assessRisk,
   generateSupplementalCases,
   isNoiseFeature,
   loadAliasConfigFile,
@@ -14,10 +15,14 @@ import {
   loadCoverageGapFile,
   loadFeatureMapFile,
   loadRequirementsFile,
+  loadSemanticSuggestionsFile,
+  normalizeExecutionResult,
   normalizeFeatures,
   normalizeLabel,
+  normalizeSemanticSuggestion,
   parseCoverageCase,
   renderCoverageGapMarkdown,
+  renderSemanticMatchingPrompt,
   renderSupplementalCasesMarkdown,
   similarity
 } from "../src/coverage/index.js";
@@ -550,6 +555,568 @@ test("CLI coverage and supplement commands write reports and never mutate case f
     );
     assert.equal(badThreshold.code, 1);
     assert.match(badThreshold.stderr, /--covered-threshold must be a number between 0 and 1/);
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
+  }
+});
+
+test("coverage reports mapping, execution and pass dimensions separately", () => {
+  const report = analyzeCoverageGap({
+    featureMap: {
+      features: [
+        { id: "PF-001", label: "用户管理", type: "menu", route: "/users" },
+        { id: "PF-002", label: "订单查询", type: "button", route: "/orders" },
+        { id: "PF-003", label: "新增订单", type: "button", route: "/orders" },
+        { id: "PF-004", label: "数据导出", type: "button", route: "/report" }
+      ]
+    },
+    requirements: [
+      { id: "R1", title: "账号权限管理", cases: ["TC-001"] },
+      { id: "R2", title: "订单列表筛查", cases: ["TC-002"] },
+      { id: "R3", title: "订单创建流程", cases: ["TC-003"] }
+    ],
+    cases: [
+      { id: "TC-001", title: "用户管理列表查询", req: "R1", lastResult: "PASS" },
+      { id: "TC-002", title: "订单查询筛选", req: "R2", lastResult: "FAIL" },
+      { id: "TC-003", title: "新增订单表单", req: "R3" }
+    ]
+  });
+  const byId = new Map(report.features.map((feature) => [feature.id, feature]));
+  assert.equal(byId.get("PF-001")?.status, "COVERED");
+  assert.equal(byId.get("PF-001")?.executionStatus, "passed");
+  assert.equal(byId.get("PF-001")?.executed, true);
+  assert.equal(byId.get("PF-001")?.passed, true);
+  assert.equal(byId.get("PF-001")?.executionResult, "PASS");
+  assert.deepEqual(byId.get("PF-001")?.matchedCaseIds, ["TC-001"]);
+
+  assert.equal(byId.get("PF-002")?.status, "COVERED");
+  assert.equal(byId.get("PF-002")?.executionStatus, "failed");
+  assert.equal(byId.get("PF-002")?.passed, false);
+
+  assert.equal(byId.get("PF-003")?.status, "COVERED");
+  assert.equal(byId.get("PF-003")?.executionStatus, "not-executed");
+  assert.equal(byId.get("PF-003")?.executed, false);
+
+  assert.equal(byId.get("PF-004")?.status, "GAP");
+  assert.equal(byId.get("PF-004")?.executionStatus, "not-mapped");
+  assert.equal(byId.get("PF-004")?.executed, false);
+
+  assert.equal(report.summary.consideredFeatures, 4);
+  assert.equal(report.summary.covered, 3);
+  assert.equal(report.summary.mappingRate, 75);
+  assert.equal(report.summary.strictMappingRate, 75);
+  assert.equal(report.summary.coverageRate, 75);
+  assert.equal(report.summary.executedFeatures, 2);
+  assert.equal(report.summary.notExecutedFeatures, 1);
+  assert.equal(report.summary.failedFeatures, 1);
+  assert.equal(report.summary.passedFeatures, 1);
+  assert.equal(report.summary.executionRate, 50);
+  assert.equal(report.summary.passRate, 25);
+  assert.equal(report.integrity.valid, true);
+  assert.ok(report.recommendations.some((item) => item.includes("执行覆盖率")));
+  assert.ok(report.recommendations.some((item) => item.includes("测试通过覆盖率")));
+
+  const md = renderCoverageGapMarkdown(report);
+  assert.match(md, /功能映射覆盖率/);
+  assert.match(md, /测试执行覆盖率：50%/);
+  assert.match(md, /测试通过覆盖率：25%/);
+  assert.match(md, /not-mapped/);
+
+  assert.deepEqual(normalizeExecutionResult("PASSED"), { raw: "PASSED", outcome: "passed" });
+  assert.deepEqual(normalizeExecutionResult("通过"), { raw: "通过", outcome: "passed" });
+  assert.deepEqual(normalizeExecutionResult("blocked"), { raw: "blocked", outcome: "failed" });
+  assert.deepEqual(normalizeExecutionResult("  "), { raw: null, outcome: null });
+  assert.deepEqual(normalizeExecutionResult("SKIP"), { raw: "SKIP", outcome: "unknown" });
+
+  const unknownOutcome = analyzeCoverageGap({
+    featureMap: { features: [{ id: "PF-001", label: "用户管理", type: "menu", route: "/users" }] },
+    cases: [
+      {
+        id: "TC-001",
+        title: "用户管理列表",
+        executions: [{ round: "第1轮", date: "2026-12-02", note: "仅记录未标注结果" }]
+      }
+    ]
+  });
+  assert.equal(unknownOutcome.features[0]?.executionStatus, "unknown");
+  assert.equal(unknownOutcome.features[0]?.executed, true);
+  assert.equal(unknownOutcome.features[0]?.passed, false);
+});
+
+test("case steps and assertions participate in matching", () => {
+  const report = analyzeCoverageGap({
+    featureMap: {
+      features: [
+        { id: "PF-001", label: "批量审批", type: "button", route: "/admin" },
+        { id: "PF-002", label: "导出完成提示", type: "button", route: "/report" }
+      ]
+    },
+    cases: [
+      {
+        id: "TC-001",
+        title: "列表操作流程",
+        stepTexts: ["选择多条记录", "点击 批量审批 按钮"],
+        lastResult: "PASS"
+      },
+      {
+        id: "TC-002",
+        title: "报表流程验证",
+        assertionTexts: ["text 导出完成提示 已显示"],
+        lastResult: "FAIL"
+      }
+    ]
+  });
+  const byId = new Map(report.features.map((feature) => [feature.id, feature]));
+  const stepMatch = byId.get("PF-001");
+  assert.equal(stepMatch?.status, "COVERED");
+  assert.equal(stepMatch?.bestCase?.id, "TC-001");
+  assert.equal(stepMatch?.bestCase?.matchSource, "steps");
+  assert.match(stepMatch?.reason ?? "", /用例步骤/);
+  assert.equal(stepMatch?.executionStatus, "passed");
+
+  const assertionMatch = byId.get("PF-002");
+  assert.equal(assertionMatch?.status, "COVERED");
+  assert.equal(assertionMatch?.bestCase?.id, "TC-002");
+  assert.equal(assertionMatch?.bestCase?.matchSource, "assertions");
+  assert.match(assertionMatch?.reason ?? "", /用例断言/);
+  assert.equal(assertionMatch?.executionStatus, "failed");
+
+  const parsed = parseCoverageCase({
+    id: "TC-JSON",
+    title: "表单操作",
+    steps: [{ id: "S1", action: "click", target: "css=#approve", value: "批量审批" }],
+    assertions: [{ type: "text", expected: "审批成功", mode: "contains" }]
+  });
+  assert.equal(parsed?.stepTexts?.length, 1);
+  assert.match(parsed?.stepTexts?.[0] ?? "", /click/);
+  assert.match(parsed?.stepTexts?.[0] ?? "", /批量审批/);
+  assert.doesNotMatch(parsed?.stepTexts?.[0] ?? "", /S1/);
+  assert.equal(parsed?.assertionTexts?.[0], "text 审批成功 contains");
+});
+
+test("integrity validation detects orphan links, missing requirements and duplicates", () => {
+  const report = analyzeCoverageGap({
+    featureMap: {
+      features: [{ id: "PF-001", label: "无效需求功能", type: "button", route: "/r" }]
+    },
+    requirements: [
+      { id: "R1", title: "用户管理", cases: ["TC-001", "TC-404"] },
+      { id: "R1", title: "重复需求", cases: [] },
+      { id: "R404", title: "无效需求功能", cases: ["TC-999"] }
+    ],
+    cases: [
+      { id: "TC-001", title: "用户管理列表", req: "R1", lastResult: "PASS" },
+      { id: "TC-001", title: "重复用例", req: "R1" },
+      { id: "TC-003", title: "其他流程", req: "R-UNKNOWN" }
+    ]
+  });
+
+  assert.equal(report.integrity.valid, false);
+  assert.equal(report.integrity.issueCount, 5);
+  assert.deepEqual(report.integrity.duplicateRequirementIds, ["R1"]);
+  assert.deepEqual(report.integrity.duplicateCaseIds, ["TC-001"]);
+  assert.deepEqual(report.integrity.missingRequirementIds, ["R-UNKNOWN"]);
+  assert.deepEqual(report.integrity.orphanCaseIds, ["TC-404", "TC-999"]);
+  assert.deepEqual(report.integrity.requirementsWithMissingCases, [
+    { requirementId: "R1", missingCaseIds: ["TC-404"] },
+    { requirementId: "R404", missingCaseIds: ["TC-999"] }
+  ]);
+  const codes = report.integrity.issues.map((issue) => issue.code);
+  assert.ok(codes.includes("DUPLICATE_REQUIREMENT_ID"));
+  assert.ok(codes.includes("DUPLICATE_CASE_ID"));
+  assert.ok(codes.includes("ORPHAN_REQUIREMENT_CASE"));
+  assert.ok(codes.includes("MISSING_REQUIREMENT"));
+  const orphan = report.integrity.issues.find((issue) => issue.code === "ORPHAN_REQUIREMENT_CASE");
+  assert.equal(orphan?.requirementId, "R1");
+  assert.equal(orphan?.caseId, "TC-404");
+  assert.equal(orphan?.path, "requirements[0].cases");
+  const missing = report.integrity.issues.find((issue) => issue.code === "MISSING_REQUIREMENT");
+  assert.equal(missing?.caseId, "TC-003");
+  assert.equal(missing?.path, "cases[2].req");
+
+  assert.equal(report.summary.requirementCount, 2);
+  assert.equal(report.summary.integrityIssues, 5);
+  assert.deepEqual(report.existingCaseIds, ["TC-001", "TC-003"]);
+  const r1 = report.requirements.find((item) => item.id === "R1");
+  assert.equal(r1?.title, "用户管理");
+  assert.equal(r1?.caseCount, 1);
+  assert.deepEqual(r1?.missingCaseIds, ["TC-404"]);
+  assert.equal(r1?.withoutCases, false);
+
+  const r404 = report.requirements.find((item) => item.id === "R404");
+  assert.equal(r404?.caseCount, 0);
+  assert.equal(r404?.withoutCases, true);
+  assert.deepEqual(r404?.missingCaseIds, ["TC-999"]);
+
+  const feature = report.features.find((item) => item.id === "PF-001");
+  assert.equal(feature?.status, "REQUIREMENT_WITHOUT_CASE");
+  assert.ok(report.recommendations.some((item) => item.includes("数据完整性")));
+  const md = renderCoverageGapMarkdown(report);
+  assert.match(md, /## 数据完整性问题/);
+  assert.match(md, /ORPHAN_REQUIREMENT_CASE/);
+  assert.match(md, /孤立用例/);
+});
+
+test("semantic suggestions are advisory until human-confirmed", () => {
+  const base = {
+    featureMap: {
+      features: [
+        { id: "PF-001", label: "批量审批", type: "button", route: "/admin" },
+        { id: "PF-002", label: "查看日志", type: "button", route: "/logs" }
+      ]
+    },
+    requirements: [{ id: "R1", title: "审批流", cases: ["TC-001"] }],
+    cases: [{ id: "TC-001", title: "选择多条记录并提交审核", req: "R1", lastResult: "PASS" }]
+  } satisfies Parameters<typeof analyzeCoverageGap>[0];
+
+  const unconfirmed = analyzeCoverageGap({
+    ...base,
+    options: {
+      semanticSuggestions: [
+        {
+          featureId: "PF-001",
+          caseId: "TC-001",
+          confidence: 0.86,
+          reason: "用例步骤包含选择多条记录并提交审核"
+        },
+        { featureId: "PF-001", caseId: "TC-001", confidence: 0.5, reason: "低置信度补充" },
+        { featureId: "PF-404", caseId: "TC-001", confidence: 0.9 },
+        { featureId: "PF-002", caseId: "TC-404", confidence: 0.9 },
+        { featureId: "PF-002", caseId: "TC-001", confidence: 2 }
+      ]
+    }
+  });
+  const feature = unconfirmed.features.find((item) => item.id === "PF-001");
+  assert.equal(feature?.status, "GAP", "unconfirmed suggestion must not change coverage status");
+  assert.ok(unconfirmed.gaps.some((item) => item.id === "PF-001"));
+  assert.equal(unconfirmed.semantic.suggestionCount, 5);
+  assert.equal(unconfirmed.semantic.reviewCount, 2);
+  assert.equal(unconfirmed.semantic.rejectedCount, 3);
+  assert.equal(unconfirmed.semantic.acceptedCount, 0);
+  assert.equal(unconfirmed.semantic.reviewQueue[0]?.priority, "high");
+  assert.equal(unconfirmed.semantic.reviewQueue[1]?.priority, "low");
+  assert.ok(unconfirmed.semantic.rejected.some((item) => item.featureId === "PF-404"));
+  assert.ok(unconfirmed.semantic.rejected.some((item) => item.caseId === "TC-404"));
+  assert.ok(unconfirmed.semantic.rejected.some((item) => item.reason.includes("格式无效")));
+  assert.equal(unconfirmed.summary.semanticReviewCount, 2);
+  assert.equal(unconfirmed.summary.semanticAcceptedCount, 0);
+  assert.ok(unconfirmed.recommendations.some((item) => item.includes("语义匹配建议待人工审核")));
+  const md = renderCoverageGapMarkdown(unconfirmed);
+  assert.match(md, /语义匹配待审核/);
+  assert.match(md, /用例步骤包含选择多条记录并提交审核/);
+
+  const confirmed = analyzeCoverageGap({
+    ...base,
+    options: {
+      semanticSuggestions: [
+        {
+          featureId: "PF-001",
+          caseId: "TC-001",
+          confidence: 0.86,
+          reason: "人工确认：步骤对应提交审核",
+          source: "human-review",
+          confirmed: true
+        }
+      ]
+    }
+  });
+  const confirmedFeature = confirmed.features.find((item) => item.id === "PF-001");
+  assert.equal(confirmedFeature?.status, "MAPPED");
+  assert.equal(confirmedFeature?.bestCase?.id, "TC-001");
+  assert.equal(confirmedFeature?.bestCase?.matchSource, "semantic");
+  assert.equal(confirmedFeature?.executed, true);
+  assert.equal(confirmedFeature?.passed, true);
+  assert.equal(confirmedFeature?.executionStatus, "passed");
+  assert.equal(confirmed.semantic.acceptedCount, 1);
+  assert.equal(confirmed.semantic.accepted[0]?.source, "human-review");
+  assert.equal(confirmed.summary.semanticAcceptedCount, 1);
+  assert.ok(!confirmed.gaps.some((item) => item.id === "PF-001"));
+  assert.ok(confirmed.ambiguities.some((item) => item.id === "PF-001"));
+
+  const normalized = normalizeSemanticSuggestion({
+    featureId: "PF-1",
+    caseId: "TC-1",
+    confidence: "0.7",
+    confirmed: true,
+    reason: " ok "
+  });
+  assert.deepEqual(normalized, {
+    featureId: "PF-1",
+    caseId: "TC-1",
+    confidence: 0.7,
+    reason: "ok",
+    confirmed: true
+  });
+  assert.equal(normalizeSemanticSuggestion({ featureId: "PF-1", caseId: "TC-1", confidence: 2 }), null);
+  assert.equal(normalizeSemanticSuggestion({ featureId: "", caseId: "TC-1", confidence: 0.5 }), null);
+
+  const prompt = renderSemanticMatchingPrompt({
+    project: "p",
+    env: "e",
+    features: [
+      {
+        id: "PF-001",
+        label: "批量审批",
+        type: "button",
+        route: "/admin",
+        selector: "",
+        href: "",
+        method: null,
+        deterministicStatus: "GAP",
+        bestCaseId: null
+      }
+    ],
+    requirements: [{ id: "R1", title: "审批流", source: "", note: "", cases: ["TC-001"] }],
+    cases: [
+      {
+        id: "TC-001",
+        title: "选择多条记录并提交审核",
+        req: "R1",
+        priority: "P0",
+        tags: [],
+        stepTexts: ["点击批量审批"],
+        assertionTexts: ["text 审批成功"],
+        lastResult: "PASS"
+      }
+    ]
+  });
+  assert.match(prompt, /"suggestions"/);
+  assert.match(prompt, /不要输出 confirmed/);
+  assert.match(prompt, /PF-001/);
+  assert.match(prompt, /点击批量审批/);
+});
+
+test("risk assessment defaults unknown operations to caution and gates auto execution", () => {
+  const make = (label: string, type: string, method: string | null = null) => ({
+    label,
+    type,
+    route: "/admin",
+    href: "",
+    method,
+    selector: ""
+  });
+
+  for (const label of ["确认", "执行", "同步", "发送", "处理", "神秘按钮"]) {
+    const assessment = assessRisk(make(label, "button"));
+    assert.equal(assessment.risk, "unknown", label);
+    assert.equal(assessment.dslRisk, "caution", label);
+    assert.equal(assessment.autoExecutable, false, label);
+    assert.equal(assessment.requiresApproval, true, label);
+  }
+  const unknownButton = assessRisk(make("神秘按钮", "button"));
+  assert.match(unknownButton.reason, /默认/);
+
+  const exportRisk = assessRisk(make("数据导出", "button"));
+  assert.equal(exportRisk.risk, "read-only");
+  assert.equal(exportRisk.dslRisk, "safe");
+  assert.equal(exportRisk.autoExecutable, true);
+  assert.equal(exportRisk.requiresApproval, false);
+
+  const viewRisk = assessRisk(make("查看详情", "button"));
+  assert.equal(viewRisk.risk, "read-only");
+  assert.equal(viewRisk.autoExecutable, true);
+
+  const menuRisk = assessRisk(make("首页", "menu"));
+  assert.equal(menuRisk.risk, "read-only");
+  assert.equal(menuRisk.autoExecutable, true);
+
+  const createRisk = assessRisk(make("新增用户", "button"));
+  assert.equal(createRisk.risk, "write");
+  assert.equal(createRisk.dslRisk, "caution");
+  assert.equal(createRisk.autoExecutable, false);
+  assert.equal(createRisk.requiresApproval, true);
+
+  const deleteRisk = assessRisk(make("删除用户", "button"));
+  assert.equal(deleteRisk.risk, "high-write");
+  assert.equal(deleteRisk.dslRisk, "destructive");
+  assert.equal(deleteRisk.autoExecutable, false);
+  assert.equal(deleteRisk.requiresApproval, true);
+
+  const uploadRisk = assessRisk(make("附件", "upload"));
+  assert.equal(uploadRisk.risk, "write");
+
+  const getRisk = assessRisk(make("GET /api/features", "api", "GET"));
+  assert.equal(getRisk.risk, "read-only");
+  assert.equal(getRisk.autoExecutable, true);
+
+  const postRisk = assessRisk(make("POST /api/orders", "api", "POST"));
+  assert.equal(postRisk.risk, "write");
+  assert.equal(postRisk.autoExecutable, false);
+
+  const deleteApiRisk = assessRisk(make("DELETE /api/orders/1", "api", "DELETE"));
+  assert.equal(deleteApiRisk.risk, "high-write");
+  assert.equal(deleteApiRisk.dslRisk, "destructive");
+
+  const unknownApi = assessRisk(make("接口", "api"));
+  assert.equal(unknownApi.risk, "unknown");
+
+  const unknownInput = assessRisk(make("备注", "input"));
+  assert.equal(unknownInput.risk, "unknown");
+  const searchInput = assessRisk(make("搜索关键词", "input"));
+  assert.equal(searchInput.risk, "read-only");
+
+  const report = analyzeCoverageGap({
+    featureMap: {
+      features: [
+        { id: "PF-001", label: "确认", type: "button", route: "/admin" },
+        { id: "PF-002", label: "数据导出", type: "button", route: "/report" }
+      ]
+    }
+  });
+  const supplement = generateSupplementalCases(report);
+  const unknownCandidate = supplement.cases.find((item) => item.title.includes("确认"));
+  assert.equal(unknownCandidate?.risk, "unknown");
+  assert.equal(unknownCandidate?.dslRisk, "caution");
+  assert.equal(unknownCandidate?.autoExecutable, false);
+  assert.equal(unknownCandidate?.requiresApproval, true);
+  assert.match(unknownCandidate?.riskReason ?? "", /不明确|默认/);
+  assert.ok(unknownCandidate?.steps.some((step) => step.includes("需人工批准")));
+
+  const exportCandidate = supplement.cases.find((item) => item.title.includes("数据导出"));
+  assert.equal(exportCandidate?.risk, "read-only");
+  assert.equal(exportCandidate?.autoExecutable, true);
+  assert.equal(exportCandidate?.requiresApproval, false);
+
+  const supplementMd = renderSupplementalCasesMarkdown(supplement);
+  assert.match(supplementMd, /需人工批准/);
+  assert.match(supplementMd, /风险理由/);
+});
+
+test("CLI applies semantic suggestions only after explicit confirmation", async () => {
+  const workDir = await mkdtemp(path.join(os.tmpdir(), "autoqa-cli-semantic-"));
+  try {
+    const featureMapPath = path.join(workDir, "feature-map.json");
+    const matrixPath = path.join(workDir, "matrix.json");
+    await writeFile(
+      featureMapPath,
+      JSON.stringify({
+        project: "semantic-demo",
+        features: [{ id: "PF-001", label: "批量审批", type: "button", route: "/admin" }]
+      }),
+      "utf8"
+    );
+    await writeFile(
+      matrixPath,
+      JSON.stringify({
+        project: "semantic-demo",
+        requirements: [{ id: "R1", title: "审批流", cases: ["TC-001"] }],
+        cases: [
+          {
+            id: "TC-001",
+            title: "选择多条记录并提交审核",
+            req: "R1",
+            lastResult: "PASS"
+          }
+        ]
+      }),
+      "utf8"
+    );
+    const suggestionsPath = path.join(workDir, "suggestions.json");
+    await writeFile(
+      suggestionsPath,
+      JSON.stringify({
+        suggestions: [
+          {
+            featureId: "PF-001",
+            caseId: "TC-001",
+            confidence: 0.86,
+            reason: "语义接近：提交审核"
+          },
+          { bad: true }
+        ]
+      }),
+      "utf8"
+    );
+    const loaded = await loadSemanticSuggestionsFile(suggestionsPath);
+    assert.equal(loaded.suggestions.length, 1);
+    assert.equal(loaded.warnings.length, 1);
+
+    const reviewRun = await runCli(
+      [
+        "coverage",
+        "--feature-map",
+        featureMapPath,
+        "--requirements",
+        matrixPath,
+        "--semantic-suggestions",
+        suggestionsPath,
+        "--out",
+        path.join(workDir, "review.json"),
+        "--json"
+      ],
+      baseEnv()
+    );
+    assert.equal(reviewRun.code, 0, reviewRun.stderr);
+    assert.match(reviewRun.stderr, /warn:.*skipped invalid semantic suggestion/);
+    const reviewed = JSON.parse(reviewRun.stdout) as {
+      summary: { semanticReviewCount: number; semanticAcceptedCount: number; gaps: number };
+      semantic: {
+        reviewQueue: Array<{ featureId: string; caseId: string; priority: string }>;
+        accepted: unknown[];
+      };
+      features: Array<{ id: string; status: string }>;
+      gaps: Array<{ id: string }>;
+    };
+    assert.equal(reviewed.summary.semanticReviewCount, 1);
+    assert.equal(reviewed.summary.semanticAcceptedCount, 0);
+    assert.equal(reviewed.semantic.reviewQueue[0]?.featureId, "PF-001");
+    assert.equal(reviewed.semantic.reviewQueue[0]?.caseId, "TC-001");
+    assert.equal(reviewed.semantic.reviewQueue[0]?.priority, "high");
+    assert.equal(reviewed.features[0]?.status, "GAP");
+    assert.equal(reviewed.gaps.length, 1);
+
+    const confirmedPath = path.join(workDir, "confirmed.json");
+    await writeFile(
+      confirmedPath,
+      JSON.stringify([
+        {
+          featureId: "PF-001",
+          caseId: "TC-001",
+          confidence: 0.86,
+          reason: "人工确认",
+          confirmed: true
+        }
+      ]),
+      "utf8"
+    );
+    const confirmedRun = await runCli(
+      [
+        "coverage",
+        "--feature-map",
+        featureMapPath,
+        "--requirements",
+        matrixPath,
+        "--semantic-suggestions",
+        confirmedPath,
+        "--out",
+        path.join(workDir, "confirmed-report.json"),
+        "--json"
+      ],
+      baseEnv()
+    );
+    assert.equal(confirmedRun.code, 0, confirmedRun.stderr);
+    const confirmed = JSON.parse(confirmedRun.stdout) as {
+      summary: {
+        semanticAcceptedCount: number;
+        semanticReviewCount: number;
+        executedFeatures: number;
+        passedFeatures: number;
+        passRate: number;
+      };
+      features: Array<{ id: string; status: string; executionStatus: string }>;
+      gaps: unknown[];
+      semantic: { accepted: Array<{ caseId: string; source: string }> };
+    };
+    assert.equal(confirmed.summary.semanticAcceptedCount, 1);
+    assert.equal(confirmed.summary.semanticReviewCount, 0);
+    assert.equal(confirmed.summary.executedFeatures, 1);
+    assert.equal(confirmed.summary.passedFeatures, 1);
+    assert.equal(confirmed.summary.passRate, 100);
+    assert.equal(confirmed.features[0]?.status, "MAPPED");
+    assert.equal(confirmed.features[0]?.executionStatus, "passed");
+    assert.equal(confirmed.gaps.length, 0);
+    assert.equal(confirmed.semantic.accepted[0]?.caseId, "TC-001");
+    assert.equal(confirmed.semantic.accepted[0]?.source, "semantic");
   } finally {
     await rm(workDir, { recursive: true, force: true });
   }

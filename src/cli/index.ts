@@ -20,6 +20,7 @@ import {
   loadCoverageGapFile,
   loadFeatureMapFile,
   loadRequirementsFile,
+  loadSemanticSuggestionsFile,
   renderCoverageGapMarkdown,
   renderSupplementalCasesMarkdown
 } from "../coverage/index.js";
@@ -89,6 +90,8 @@ Coverage options:
   --requirements <file>    Requirements JSON (or tester-bak test-matrix.json)
   --cases <path>           Test cases JSON file or directory (repeatable)
   --alias-config <file>    Alias/exclude config JSON ({ aliases, excludePatterns })
+  --semantic-suggestions <file> Advisory AI semantic matching suggestions JSON
+  --semantic-threshold <n> High-priority review threshold for semantic suggestions (default 0.8)
   --exclude <regex>        Extra feature label exclusion pattern (repeatable)
   --include-noise          Include default noise features (logout, etc.)
   --covered-threshold <n>  Covered threshold (default 0.72)
@@ -464,6 +467,8 @@ interface CoverageCliValues {
   requirements?: string | undefined;
   cases?: string[] | undefined;
   "alias-config"?: string | undefined;
+  "semantic-suggestions"?: string | undefined;
+  "semantic-threshold"?: string | undefined;
   exclude?: string[] | undefined;
   "include-noise"?: boolean | undefined;
   "covered-threshold"?: string | undefined;
@@ -479,6 +484,8 @@ interface CoverageInputs {
   requirementsPath?: string;
   casePaths: string[];
   aliasConfigPath?: string;
+  semanticSuggestionsPath?: string;
+  semanticThreshold?: number;
   exclude: string[];
   includeNoise: boolean;
   thresholds: {
@@ -500,6 +507,8 @@ async function coverageCommand(args: string[]): Promise<void> {
       requirements: { type: "string" },
       cases: { type: "string", multiple: true },
       "alias-config": { type: "string" },
+      "semantic-suggestions": { type: "string" },
+      "semantic-threshold": { type: "string" },
       exclude: { type: "string", multiple: true },
       "include-noise": { type: "boolean" },
       "covered-threshold": { type: "string" },
@@ -553,6 +562,8 @@ async function supplementCommand(args: string[]): Promise<void> {
       requirements: { type: "string" },
       cases: { type: "string", multiple: true },
       "alias-config": { type: "string" },
+      "semantic-suggestions": { type: "string" },
+      "semantic-threshold": { type: "string" },
       exclude: { type: "string", multiple: true },
       "include-noise": { type: "boolean" },
       "covered-threshold": { type: "string" },
@@ -683,6 +694,14 @@ async function loadCoverageContext(
     requirementsPath: inputs.requirementsPath ?? null,
     casePaths: inputs.casePaths
   };
+  if (inputs.semanticSuggestionsPath !== undefined) {
+    const loaded = await loadSemanticSuggestionsFile(inputs.semanticSuggestionsPath);
+    warnings.push(...loaded.warnings);
+    options.semanticSuggestions = loaded.suggestions;
+  }
+  if (inputs.semanticThreshold !== undefined) {
+    options.semanticThreshold = inputs.semanticThreshold;
+  }
   if (inputs.project !== undefined) options.project = inputs.project;
   if (inputs.env !== undefined) options.env = inputs.env;
   if (inputs.thresholds.covered !== undefined) {
@@ -727,6 +746,15 @@ function resolveCoverageInputs(values: CoverageCliValues): CoverageInputs {
   }
   if (values["alias-config"] !== undefined) {
     inputs.aliasConfigPath = resolvePath(values["alias-config"]);
+  }
+  if (values["semantic-suggestions"] !== undefined) {
+    inputs.semanticSuggestionsPath = resolvePath(values["semantic-suggestions"]);
+  }
+  if (values["semantic-threshold"] !== undefined) {
+    inputs.semanticThreshold = parseThreshold(
+      values["semantic-threshold"],
+      "semantic-threshold"
+    );
   }
   if (values["covered-threshold"] !== undefined) {
     inputs.thresholds.covered = parseThreshold(
@@ -787,11 +815,26 @@ function printCoverageSummary(report: CoverageReport, outPath: string, mdPath: s
     `Features: considered=${summary.consideredFeatures}/${summary.totalBaselineFeatures} covered=${summary.covered} mapped=${summary.mapped} ambiguous=${summary.ambiguous} gaps=${summary.gaps} (requirementWithoutCase=${summary.requirementWithoutCase})`
   );
   console.log(
-    `Coverage: ${summary.coverageRate}% (strict ${summary.strictCoverageRate}%)`
+    `Mapping coverage: ${summary.mappingRate}% (strict ${summary.strictMappingRate}%)`
+  );
+  console.log(
+    `Execution coverage: ${summary.executionRate}% (executed=${summary.executedFeatures}, notExecuted=${summary.notExecutedFeatures})`
+  );
+  console.log(
+    `Pass coverage: ${summary.passRate}% (passed=${summary.passedFeatures}, failed=${summary.failedFeatures})`
   );
   console.log(
     `Requirements: total=${summary.requirementCount} withoutCases=${summary.requirementsWithoutCases} notObserved=${summary.requirementsNotObserved}`
   );
+  console.log(
+    `Data integrity: ${report.integrity.valid ? "valid" : `${report.integrity.issueCount} issue(s)`} · Semantic review: ${report.semantic.reviewQueue.length} pending, ${report.semantic.accepted.length} accepted`
+  );
+  if (report.integrity.issues.length > 0) {
+    console.log("Integrity issues:");
+    for (const issue of report.integrity.issues) {
+      console.log(`  - [${issue.code}] ${issue.message}`);
+    }
+  }
   if (report.gaps.length > 0) {
     console.log("Gaps:");
     for (const gap of report.gaps) {
@@ -802,7 +845,16 @@ function printCoverageSummary(report: CoverageReport, outPath: string, mdPath: s
 }
 
 function printSupplementSummary(
-  report: { cases: Array<{ id: string; priority: string; title: string; risk: string }> },
+  report: {
+    cases: Array<{
+      id: string;
+      priority: string;
+      title: string;
+      risk: string;
+      dslRisk: string;
+      requiresApproval: boolean;
+    }>;
+  },
   outPath: string,
   mdPath: string
 ): void {
@@ -810,7 +862,10 @@ function printSupplementSummary(
   console.log(`Candidate JSON: ${outPath}`);
   console.log(`Candidate markdown: ${mdPath}`);
   for (const candidate of report.cases) {
-    console.log(`  - [${candidate.id}] ${candidate.priority} ${candidate.risk}: ${candidate.title}`);
+    const approval = candidate.requiresApproval ? ", requires approval" : "";
+    console.log(
+      `  - [${candidate.id}] ${candidate.priority} ${candidate.risk}/${candidate.dslRisk}${approval}: ${candidate.title}`
+    );
   }
 }
 
