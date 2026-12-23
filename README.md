@@ -2,7 +2,7 @@
 
 AI-driven Web testing agent built around **Ego as the primary browser execution engine**.
 
-> Status: P1 (live Ego integration), P2 (Intelligent Explorer), P3 + P3.1/P3.2/P3.2.2 (execution engine, safety foundations, execution hardening, diagnosis correlation, event attribution), P4 (network/console event capture + failure diagnosis) and P4.1 (self-contained HTML report) are working. AutoQA can validate strict Test DSL v0.3 cases, apply risk policy and secret redaction, drive a real Ego browser through expanded actions, mask sensitive fields in screenshot evidence, read semantic snapshots, capture network/console events over CDP with accurate step attribution, diagnose failures deterministically, explore a multi-page site into a persisted feature map, persist run results/events/history, and render a readable HTML report.
+> Status: P1 (live Ego integration), P2 (Intelligent Explorer), P3 + P3.1/P3.2/P3.2.2 (execution engine, safety foundations, execution hardening, diagnosis correlation, event attribution), P4 (network/console event capture + failure diagnosis), P4.1 (self-contained HTML report) and P5 (coverage-gap analysis + dry-run supplemental cases) are working. AutoQA can validate strict Test DSL v0.3 cases, apply risk policy and secret redaction, drive a real Ego browser through expanded actions, mask sensitive fields in screenshot evidence, read semantic snapshots, capture network/console events over CDP with accurate step attribution, diagnose failures deterministically, explore a multi-page site into a persisted feature map, persist run results/events/history, render a readable HTML report, and analyze feature/requirement/case coverage gaps and generate dry-run supplemental candidates.
 
 ## Product principles
 
@@ -35,6 +35,7 @@ AutoQA Core
   ├─ Result Store (result.json + evidence-index.json + events.json + history.jsonl)
   ├─ HTML Report Generator (steps + assertions + evidence + events + diagnosis)
   ├─ Intelligent Explorer (feature map + snapshots + API capture)
+  ├─ Coverage Gap Analyzer (requirements ↔ pages ↔ cases + dry-run supplement)
   └─ Result Model
           │
 Ego Adapter (only browser boundary)
@@ -82,7 +83,14 @@ src/
     browser-scripts.ts # self-contained in-page DOM/feature extraction
     core.ts      # URL normalization, link filtering, feature flattening
     types.ts     # feature map / baseline schema
-  cli/           # `autoqa doctor` / `validate` / `run` / `explore`
+  coverage/
+    types.ts     # coverage report / supplemental candidate data model
+    matching.ts  # label normalization, similarity, noise filter, feature flattening
+    engine.ts    # coverage-gap analysis + supplemental candidate generation
+    markdown.ts  # Chinese Markdown gap/candidate reports
+    io.ts        # feature map / requirements / case directory / alias loaders
+    index.ts     # public coverage module exports
+  cli/           # `autoqa doctor` / `validate` / `run` / `report` / `explore` / `coverage` / `supplement`
 schemas/
   test-case.schema.json # Test DSL v0.3 JSON Schema
 examples/
@@ -92,10 +100,11 @@ examples/
   p3-smoke/      # form/page2/upload fixture + local server helper
   p4-smoke.ts    # live P4 network/console/error event acceptance flow
   p4-smoke/      # events fixture (requests, HTTP 500, refused request, console + page errors)
+  p5-smoke.ts    # live Ego explore -> coverage-gap analysis -> supplemental candidates
   explorer-smoke.ts # live P2 exploration against a multi-page fixture
   explorer-site/ # multi-page fixture site + local server helper
 tests/           # unit tests + live Ego tests (auto-skip when Ego is absent)
-docs/            # architecture, DSL, migration notes
+docs/            # architecture, DSL, coverage, migration notes
 ```
 
 ## Requirements
@@ -137,6 +146,10 @@ npm run smoke:p3
 # normalize them into TestEvent records, diagnose failures and persist the run
 npm run smoke:p4
 
+# P5 acceptance smoke: real Ego explore -> coverage-gap analysis -> dry-run
+# supplemental candidates (JSON + Markdown)
+npm run smoke:p5
+
 # Validate a test case against Test DSL v0.3
 npm run cli -- validate examples/p1-smoke/case.json
 
@@ -160,6 +173,19 @@ npm run cli -- run examples/p1-smoke/case.json \
 # Render a self-contained HTML report from a persisted run directory or result.json
 npm run cli -- report artifacts/runs/autoqa/<run-id>
 npm run cli -- report artifacts/runs/autoqa/<run-id>/result.json --out artifacts/reports/<run-id>.html
+
+# Analyze coverage gaps between feature map, requirements and cases (tester-bak
+# test-matrix.json / page-baseline.json are accepted directly)
+npm run cli -- coverage \
+  --feature-map artifacts/explorer/feature-map.json \
+  --requirements cases/test-matrix.json \
+  --cases cases/ \
+  --out artifacts/coverage/coverage-gap.json
+
+# Generate dry-run supplemental candidates from coverage-gap.json
+npm run cli -- supplement \
+  --gap artifacts/coverage/coverage-gap.json \
+  --out artifacts/coverage/supplemental-cases.json
 
 # Caution/destructive cases require explicit opt-in plus an approval id
 npm run cli -- run cases/cleanup.json \
@@ -262,6 +288,17 @@ Safety filters skip non-HTTP links, asset/download extensions, and destructive/l
 
 See [docs/test-case-dsl.md](docs/test-case-dsl.md) for the full DSL v0.3 reference.
 
+## Coverage gap analysis and supplemental cases (P5)
+
+`src/coverage/` ports tester-bak's coverage workflow into AutoQA without browser dependencies:
+
+- **`autoqa coverage`** compares a feature map (from `autoqa explore` or legacy `page-baseline.json`), requirements (`test-matrix.json` or requirements JSON) and test cases (AutoQA DSL JSON, matrix files, or recursive case directories). It normalizes labels, applies token similarity with aliases/exclusions, filters noise features, and classifies every feature as `COVERED`, `MAPPED`, `AMBIGUOUS`, `GAP`, or `REQUIREMENT_WITHOUT_CASE`. Requirement links from `requirement.cases` and `case.req` are merged bidirectionally, and requirement-side flags `withoutCases` / `notObserved` are reported.
+- **`autoqa supplement`** consumes a `coverage-gap.json` (or runs the analysis directly) and generates `CANDIDATE` / `PENDING` cases with `TC-SUP-xxx` ids, priority, requirement link, risk (`read-only` / `write` / `high-write`), DSL risk suggestion (`safe` / `caution` / `destructive`), `autoExecutable` flag and 3–5 numbered steps (including upload security probes and download auth checks).
+- Outputs are JSON + Chinese Markdown (`coverage-gap.{json,md}`, `supplemental-cases.{json,md}`). Default thresholds: covered `0.72`, mapped `0.55`, ambiguous `0.45`, requirement `0.6`.
+- **Safety**: candidate generation is dry-run only and never modifies case files or matrices; write/high-write candidates are not auto-executed; candidates are never counted as coverage and need human review.
+
+See [docs/coverage.md](docs/coverage.md) for the full data model, options and matching rules.
+
 ## Current implementation status
 
 - [x] Initial architecture and project conventions
@@ -281,11 +318,11 @@ See [docs/test-case-dsl.md](docs/test-case-dsl.md) for the full DSL v0.3 referen
 - [x] P3.2.2 attribution boundary (strict step start boundary with no lookback, adjacent-step boundary test)
 - [x] P4 Network/Console Inspector, normalized TestEvent model and deterministic failure diagnosis
 - [x] P4.1 HTML test report (`autoqa report`, steps/assertions/evidence/events/diagnosis)
-- [ ] P4.2 Coverage-gap analysis (feature map vs executed coverage)
-- [ ] Agent orchestration
+- [x] P5 Coverage-gap analysis and dry-run supplemental candidates (`autoqa coverage`, `autoqa supplement`, `src/coverage/`)
+- [ ] Agent orchestration (P6–P8: judgment integration, six-stage workflow, knowledge base)
 
 ## Safety and correctness
 
 Do not run destructive actions against production systems. Mark test cases with an explicit environment and risk level; caution/destructive cases are blocked unless explicitly opted in with an approval id. Secrets are injected through environment variables, resolved before execution, and masked from results, events and snapshot evidence.
 
-See [docs/architecture.md](docs/architecture.md) and [docs/test-case-dsl.md](docs/test-case-dsl.md).
+See [docs/architecture.md](docs/architecture.md), [docs/test-case-dsl.md](docs/test-case-dsl.md) and [docs/coverage.md](docs/coverage.md).

@@ -17,7 +17,8 @@
     "smoke:p1": "npm run build && node dist/examples/p1-smoke.js",
     "smoke:p2": "npm run build && node dist/examples/explorer-smoke.js",
     "smoke:p3": "npm run build && node dist/examples/p3-smoke.js",
-    "smoke:p4": "npm run build && node dist/examples/p4-smoke.js"
+    "smoke:p4": "npm run build && node dist/examples/p4-smoke.js",
+    "smoke:p5": "npm run build && node dist/examples/p5-smoke.js"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

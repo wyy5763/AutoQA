@@ -1,0 +1,239 @@
+import type { FeatureType } from "../explorer/types.js";
+
+export type CoverageStatus =
+  | "COVERED"
+  | "MAPPED"
+  | "AMBIGUOUS"
+  | "GAP"
+  | "REQUIREMENT_WITHOUT_CASE";
+
+export type CoverageRisk = "read-only" | "write" | "high-write";
+export type SuggestedDslRisk = "safe" | "caution" | "destructive";
+
+export interface CoverageThresholds {
+  covered: number;
+  mapped: number;
+  ambiguous: number;
+  requirement: number;
+}
+
+export interface CoverageRequirement {
+  id: string;
+  title: string;
+  source?: string;
+  note?: string;
+  cases?: string[];
+}
+
+export interface CoverageExecution {
+  round?: string;
+  date?: string;
+  result?: string;
+  note?: string;
+}
+
+export interface CoverageCase {
+  id: string;
+  title: string;
+  priority?: string;
+  req?: string | null;
+  tags?: string[];
+  executions?: CoverageExecution[];
+  lastResult?: string | null;
+}
+
+export interface FeatureLike {
+  id?: string;
+  label?: unknown;
+  type?: unknown;
+  route?: string;
+  selector?: string;
+  href?: string;
+  method?: string | null;
+  path?: string;
+  status?: number | null;
+  source?: string;
+  featureKey?: string;
+}
+
+export interface FeatureMapInput {
+  project?: string;
+  env?: string;
+  features?: FeatureLike[];
+  pages?: Array<{
+    route?: string;
+    url?: string;
+    features?: FeatureLike[];
+  }>;
+}
+
+export interface NormalizedFeature {
+  id: string;
+  label: string;
+  type: string;
+  route: string;
+  selector: string;
+  href: string;
+  method: string | null;
+  source: string;
+  featureKey: string;
+}
+
+export interface CoverageOptions {
+  coveredThreshold?: number;
+  mappedThreshold?: number;
+  ambiguousThreshold?: number;
+  requirementThreshold?: number;
+  includeNoise?: boolean;
+  aliases?: Record<string, string[] | string>;
+  excludePatterns?: string[];
+  featureMapPath?: string | null;
+  requirementsPath?: string | null;
+  casePaths?: string[];
+  project?: string;
+  env?: string;
+  now?: () => Date;
+}
+
+export interface CoverageCaseMatch {
+  id: string;
+  title: string;
+  score: number;
+  lastResult: string | null;
+  req: string | null;
+}
+
+export interface CoverageRequirementMatch {
+  id: string;
+  title: string;
+  score: number;
+  caseCount: number;
+}
+
+export interface CoverageFeatureResult {
+  id: string;
+  label: string;
+  type: string;
+  route: string;
+  selector: string;
+  href: string;
+  method: string | null;
+  status: CoverageStatus;
+  reason: string;
+  bestCase: CoverageCaseMatch | null;
+  bestRequirement: CoverageRequirementMatch | null;
+  caseMatches: CoverageCaseMatch[];
+  requirementMatches: CoverageRequirementMatch[];
+  source: string;
+}
+
+export interface CoverageMatchedFeature {
+  id: string;
+  label: string;
+  score: number;
+}
+
+export interface RequirementCoverageResult {
+  id: string;
+  title: string;
+  source: string;
+  caseCount: number;
+  withoutCases: boolean;
+  observedInBaseline: boolean;
+  notObserved: boolean;
+  bestPageFeatureScore: number;
+  matchedFeatures: CoverageMatchedFeature[];
+}
+
+export interface CoverageSummary {
+  totalBaselineFeatures: number;
+  consideredFeatures: number;
+  covered: number;
+  mapped: number;
+  ambiguous: number;
+  requirementWithoutCase: number;
+  gaps: number;
+  coverageRate: number;
+  strictCoverageRate: number;
+  requirementCount: number;
+  requirementsWithoutCases: number;
+  requirementsNotObserved: number;
+}
+
+export interface CoverageSources {
+  featureMap: string | null;
+  requirements: string | null;
+  cases: string[];
+}
+
+export interface CoverageReport {
+  schemaVersion: 1;
+  engine: "autoqa";
+  generatedAt: string;
+  project: string;
+  env: string;
+  sources: CoverageSources;
+  thresholds: CoverageThresholds;
+  summary: CoverageSummary;
+  features: CoverageFeatureResult[];
+  gaps: CoverageFeatureResult[];
+  ambiguities: CoverageFeatureResult[];
+  requirements: RequirementCoverageResult[];
+  recommendations: string[];
+  existingCaseIds: string[];
+}
+
+export interface AnalyzeCoverageInput {
+  featureMap: FeatureMapInput;
+  requirements?: CoverageRequirement[] | { requirements?: CoverageRequirement[] };
+  cases?: CoverageCase[] | { cases?: CoverageCase[] };
+  options?: CoverageOptions;
+}
+
+export interface SupplementalCase {
+  id: string;
+  title: string;
+  priority: "P0" | "P1" | "P2" | "P3";
+  requirementId: string | null;
+  status: "CANDIDATE";
+  source: "feature-map-gap";
+  sourceFeature: string;
+  sourceRoute: string;
+  sourceType: string;
+  risk: CoverageRisk;
+  dslRisk: SuggestedDslRisk;
+  autoExecutable: boolean;
+  steps: string[];
+  lastResult: "PENDING";
+}
+
+export interface SupplementalCasesReport {
+  schemaVersion: 1;
+  engine: "autoqa";
+  generatedAt: string;
+  project: string;
+  sourceCoverage: string | null;
+  cases: SupplementalCase[];
+}
+
+export interface SupplementOptions {
+  prefix?: string;
+  includeAmbiguous?: boolean;
+  maxCases?: number;
+  existingCaseIds?: string[];
+  requirementThreshold?: number;
+  sourceCoverage?: string | null;
+  project?: string;
+  generatedAt?: string;
+}
+
+export interface CoverageInputBundle {
+  featureMap: FeatureMapInput;
+  requirements: CoverageRequirement[];
+  cases: CoverageCase[];
+  project?: string;
+  env?: string;
+  warnings: string[];
+}
+
+export type { FeatureType };

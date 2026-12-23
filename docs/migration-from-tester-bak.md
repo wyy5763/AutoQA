@@ -10,9 +10,13 @@ This document records the first-pass migration boundary based on the accessible 
 | `tools/webcase/lib.mjs` | `src/ego/` + reusable domain actions | Keep browser-specific operations behind Ego adapter; replace machine-specific paths |
 | `tools/gen-page-baseline-ego.js` | `src/explorer/` | Port baseline schema and exploration logic after validating Ego v2 APIs |
 | `tools/lib/page-baseline-core.js` | `src/explorer/` | Preserve engine-independent baseline normalization |
-| `tools/coverage-gap.js` | `src/coverage/` (planned) | Reuse requirements/page/case mapping and gap calculations |
-| `tools/supplement-cases.js` | `src/coverage/` (planned) | Keep dry-run default and explicit apply gate |
-| `jev/` | `src/judgment/` (planned) | Wrap failure triage, evidence admission, and priority suggestions behind provider interface |
+| `tools/lib/coverage-core.js` | `src/coverage/{types,matching,engine,markdown}.ts` | Ported as TypeScript ESM: label normalization/token similarity (`matching.ts`), `analyzeCoverageGap` + `generateSupplementalCases` (`engine.ts`), Markdown renderers (`markdown.ts`), AutoQA `engine: "autoqa"` report fields and `requirementId`/`dslRisk`/`autoExecutable` candidate fields |
+| `tools/coverage-gap.js` | `autoqa coverage` in `src/cli/index.ts` | CLI entry migrated with `node:util` `parseArgs`; accepts AutoQA feature maps and legacy `page-baseline.json`; defaults to `artifacts/coverage/coverage-gap.{json,md}` |
+| `tools/supplement-cases.js` | `autoqa supplement` in `src/cli/index.ts` | Dry-run candidate generation (JSON + Markdown); intentionally does not include `--apply --yes` matrix backfill |
+| `tools/selftest-coverage-gap.js` | `tests/coverage.test.ts` | Scenario ported and extended with bidirectional links, aliases/noise/thresholds, IO loaders and CLI end-to-end tests |
+| `tools/coverage-automation.md` | `docs/coverage.md` | Rewritten for AutoQA commands, data model, thresholds and safety boundaries |
+| `tools/gen-page-baseline-ego.js` + `tools/lib/page-baseline-core.js` | `src/explorer/` + `src/coverage/io.ts` | Explorer replaces baseline capture; coverage loaders normalize AutoQA feature maps and legacy baselines |
+| `jev/` | `src/judgment/` (planned provider) | Planned P6; deterministic rule-based diagnosis already exists in `src/judgment/` |
 | `reporters/` | `src/reporting/` | Self-contained HTML report renderer (`renderHtmlReport`, `autoqa report`); richer reporters planned |
 | `.cursor/skills/` | `agents/skills/` (planned) | Convert workflow rules into tool-independent agent instructions |
 
@@ -34,4 +38,13 @@ This document records the first-pass migration boundary based on the accessible 
 5. ~~Build the execution engine and safety foundations.~~ (done: strict DSL v0.3 schema, secrets resolver/redaction, risk policy, P3 actions, retries/cancellation, result store, CLI `validate`/policy flags, `smoke:p3`)
 6. ~~Add normalized network events and extend evidence capture.~~ (done: `src/events/`, `src/network/`, `src/console/`, `src/judgment/`, masked screenshots, `events.json` + `history.jsonl`, `examples/p4-smoke.ts` / `smoke:p4`)
 7. ~~Report layout and artifact conventions.~~ (done: `src/reporting/html-report.ts`, `autoqa report`, `tests/html-report.test.ts`)
-8. Port coverage-gap and supplemental-case generation.
+8. ~~Port coverage-gap and supplemental-case generation.~~ (done: `src/coverage/`, `autoqa coverage`, `autoqa supplement`, `tests/coverage.test.ts`, `examples/p5-smoke.ts` / `smoke:p5`)
+
+## Assets not migrated yet
+
+- `tools/explore-deep.js` and `tools/lib/page-baseline-core.js` explorer helpers beyond schema compatibility — AutoQA's Intelligent Explorer (`src/explorer/`) is the replacement, deep-exploration depth is configurable via `--max-pages`/`--max-depth`.
+- `jev/` (`judgments.py`, `jev_client.py`, `triage_cli.py`) — planned P6 behind a provider interface; AutoQA already provides deterministic `src/judgment/` classification and `confidence`.
+- `tools/build-overview.js`, `reporters/*.ts` overview layouts — partially replaced by `autoqa report` / `renderHtmlReport`; richer multi-run reporting is planned.
+- `page-objects/` — to be expressed as AutoQA Test DSL cases or project knowledge in P7/P8 rather than Playwright page objects.
+- `tools/supplement-cases.js --apply --yes` matrix backfill — intentionally not migrated; candidates are dry-run only, approved cases are expected to be converted into AutoQA Test DSL cases in the P7 workflow.
+- `.cursor/skills/` six-stage workflow gates (`web-test-advanced-agent/feature-coverage-gate.md`, etc.) — to be converted into AutoQA workflow/agent instructions in P7.

@@ -101,6 +101,19 @@ The P3 action dispatch covers `select`, `check`/`uncheck`, `upload`, `waitSelect
 `src/reporting/html-report.ts` exposes `renderHtmlReport(result, { outputDir, batchId, generatedAt })`, a pure renderer producing one self-contained HTML document (inline CSS, no external assets) from `TestResult` + `events` + `diagnosis`. Evidence screenshot links are relativized against the report directory so screenshots remain viewable when artifacts are archived together. All dynamic text is HTML-escaped. The CLI `autoqa report` command loads `<run-dir>/result.json` (persisted wrapper or raw result), merges sibling `events.json` when embedded events are absent, and writes `<run-dir>/report.html` by default (`--out` overrides, `--events` supplies a custom events file).
 - **Persistence**: `events.json` is written only when events exist; `history.jsonl` lines are one `RunSummary` per run, including `eventCount`, `networkErrorCount`, `consoleErrorCount`, `pageErrorCount` and `diagnosisCategory`.
 
+## Coverage gap analysis (P5)
+
+`src/coverage/` owns requirement/page/case coverage comparison and supplemental candidate generation, migrated from tester-bak's `coverage-core.js` without browser or Playwright dependencies:
+
+- `types.ts` — `CoverageReport`, `CoverageFeatureResult`, `RequirementCoverageResult`, `SupplementalCase`, `SupplementalCasesReport`, thresholds and option types (`schemaVersion: 1`, `engine: "autoqa"`).
+- `matching.ts` — `normalizeLabel()`, `tokenize()`, `similarity()` (0.7 asymmetric overlap + 0.3 Jaccard, 0.93 substring boost), `maxSimilarityToParts()`, `isNoiseFeature()` and `normalizeFeatures()` (flattens AutoQA feature maps or legacy `page-baseline.json` into stable `PF-xxx` or `u-<sha1-8>` ids).
+- `engine.ts` — `analyzeCoverageGap()` merges `requirement.cases` and `case.req` links, scores cases (`caseParts` 1.0, linked requirement text ×0.82, execution notes ×0.78) and requirements (with up to +0.14 bonus when a linked case matches), classifies features as `COVERED`/`MAPPED`/`AMBIGUOUS`/`GAP`/`REQUIREMENT_WITHOUT_CASE`, computes requirement flags `withoutCases`/`notObserved` and AutoQA-specific recommendations. `generateSupplementalCases()` produces `CANDIDATE` / `PENDING` cases (`TC-SUP-xxx`, skipping existing ids) with priority, requirement link, risk (`read-only`/`write`/`high-write`), DSL risk (`safe`/`caution`/`destructive`), `autoExecutable` and numbered steps.
+- `markdown.ts` — Chinese Markdown renderers for gap reports and candidate cases.
+- `io.ts` — file loaders for feature maps, requirements (including tester-bak `test-matrix.json`), case files/directories (recursive `*.json`), existing coverage-gap reports and alias configs (`aliases`, `excludePatterns`), returning warnings for skipped/duplicate entries.
+- `index.ts` — public exports.
+
+The CLI exposes `autoqa coverage` and `autoqa supplement`; candidate generation is dry-run only and never edits case files or matrices. Write/high-write candidates are not auto-executed, and candidates do not count toward coverage.
+
 ## Phase gates
 
 - P0: contracts, runtime adapter, runner, assertions, evidence, unit tests. (done)
@@ -113,4 +126,5 @@ The P3 action dispatch covers `select`, `check`/`uncheck`, `upload`, `waitSelect
 - P3.2.2: attribution boundary (strict step start boundary without lookback, adjacent-step boundary regression test). (done)
 - P4: network/console event capture, normalized TestEvent model, deterministic failure diagnosis and event persistence. (done)
 - P4.1: self-contained HTML report covering steps, assertions, evidence, events and diagnosis. (done)
-- P4.2/P5: coverage-gap analysis, agent orchestration and richer reporting.
+- P5: coverage-gap analysis and dry-run supplemental case generation (`src/coverage/`, `autoqa coverage`, `autoqa supplement`, `smoke:p5`). (done)
+- P6–P8: Jev judgment integration, six-stage workflow orchestration and knowledge base. (planned)

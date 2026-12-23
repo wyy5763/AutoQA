@@ -12,6 +12,25 @@ import { exploreSite } from "../explorer/explorer.js";
 import type { ExploreOptions, ExploreResult } from "../explorer/types.js";
 import { createRunId, FileResultStore, type SavedRun } from "../storage/run-store.js";
 import { renderHtmlReport } from "../reporting/html-report.js";
+import {
+  analyzeCoverageGap,
+  generateSupplementalCases,
+  loadAliasConfigFile,
+  loadCasesFromPaths,
+  loadCoverageGapFile,
+  loadFeatureMapFile,
+  loadRequirementsFile,
+  renderCoverageGapMarkdown,
+  renderSupplementalCasesMarkdown
+} from "../coverage/index.js";
+import type {
+  CoverageCase,
+  CoverageOptions,
+  CoverageReport,
+  CoverageRequirement,
+  FeatureMapInput,
+  SupplementOptions
+} from "../coverage/index.js";
 
 const USAGE = `AutoQA 2.0 CLI
 
@@ -21,6 +40,8 @@ Usage:
   autoqa run <case.json> [options]
   autoqa report <run-dir|result.json> [options]
   autoqa explore <start-url> [options]
+  autoqa coverage [options]
+  autoqa supplement [options]
   autoqa --help
 
 Commands:
@@ -29,6 +50,8 @@ Commands:
   run       Execute a JSON test case against the real Ego browser
   report    Render a self-contained HTML report from a persisted run
   explore   Explore a real site into a persisted feature map
+  coverage  Analyze requirement/page/case coverage gaps from a feature map
+  supplement Generate candidate supplemental test cases for coverage gaps
 
 Run options:
   --base-url <url>         Base URL for relative goto steps
@@ -60,6 +83,35 @@ Explore options:
   --out <file>             Feature map JSON path (default artifacts/explorer/feature-map.json)
   --evidence-dir <dir>     Snapshot evidence directory (default <out-dir>/snapshots)
   --json                   Print the full feature map JSON
+
+Coverage options:
+  --feature-map <file>     Feature map JSON from \`autoqa explore\`
+  --requirements <file>    Requirements JSON (or tester-bak test-matrix.json)
+  --cases <path>           Test cases JSON file or directory (repeatable)
+  --alias-config <file>    Alias/exclude config JSON ({ aliases, excludePatterns })
+  --exclude <regex>        Extra feature label exclusion pattern (repeatable)
+  --include-noise          Include default noise features (logout, etc.)
+  --covered-threshold <n>  Covered threshold (default 0.72)
+  --mapped-threshold <n>   Mapped threshold (default 0.55)
+  --ambiguous-threshold <n> Ambiguous threshold (default 0.45)
+  --requirement-threshold <n> Requirement link threshold (default 0.6)
+  --project <name>         Project label override
+  --env <name>             Environment label override
+  --out <file>             Coverage JSON output (default artifacts/coverage/coverage-gap.json)
+  --md <file>              Coverage Markdown output (default alongside --out)
+  --json                   Print the full coverage report JSON
+
+Supplement options:
+  --gap <file>             Existing coverage-gap.json (or pass --feature-map/--requirements/--cases)
+  --cases <path>           Existing case files for ID de-duplication (repeatable)
+  --prefix <prefix>        Candidate case id prefix (default TC-SUP)
+  --include-ambiguous      Include AMBIGUOUS features in candidates
+  --max <n>                Maximum candidate cases (0 = unlimited)
+  --out <file>             Candidate JSON output (default artifacts/coverage/supplemental-cases.json)
+  --md <file>              Candidate Markdown output (default alongside --out)
+  --json                   Print the candidate JSON
+  (coverage options above are also accepted in direct analysis mode)
+  Candidate generation is dry-run only and never modifies existing case files.
 `;
 
 async function main(argv: string[]): Promise<void> {
@@ -85,6 +137,12 @@ async function main(argv: string[]): Promise<void> {
       return;
     case "explore":
       await exploreCommand(rest);
+      return;
+    case "coverage":
+      await coverageCommand(rest);
+      return;
+    case "supplement":
+      await supplementCommand(rest);
       return;
     default:
       console.error(`Unknown command: ${command}\n`);
@@ -398,6 +456,361 @@ async function reportCommand(args: string[]): Promise<void> {
   console.log(`Status: ${result.status}`);
   if (result.diagnosis) {
     console.log(`Diagnosis: [${result.diagnosis.category}] ${result.diagnosis.summary}`);
+  }
+}
+
+interface CoverageCliValues {
+  "feature-map"?: string | undefined;
+  requirements?: string | undefined;
+  cases?: string[] | undefined;
+  "alias-config"?: string | undefined;
+  exclude?: string[] | undefined;
+  "include-noise"?: boolean | undefined;
+  "covered-threshold"?: string | undefined;
+  "mapped-threshold"?: string | undefined;
+  "ambiguous-threshold"?: string | undefined;
+  "requirement-threshold"?: string | undefined;
+  project?: string | undefined;
+  env?: string | undefined;
+}
+
+interface CoverageInputs {
+  featureMapPath?: string;
+  requirementsPath?: string;
+  casePaths: string[];
+  aliasConfigPath?: string;
+  exclude: string[];
+  includeNoise: boolean;
+  thresholds: {
+    covered?: number;
+    mapped?: number;
+    ambiguous?: number;
+    requirement?: number;
+  };
+  project?: string;
+  env?: string;
+}
+
+async function coverageCommand(args: string[]): Promise<void> {
+  const parsed = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      "feature-map": { type: "string" },
+      requirements: { type: "string" },
+      cases: { type: "string", multiple: true },
+      "alias-config": { type: "string" },
+      exclude: { type: "string", multiple: true },
+      "include-noise": { type: "boolean" },
+      "covered-threshold": { type: "string" },
+      "mapped-threshold": { type: "string" },
+      "ambiguous-threshold": { type: "string" },
+      "requirement-threshold": { type: "string" },
+      project: { type: "string" },
+      env: { type: "string" },
+      out: { type: "string" },
+      md: { type: "string" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" }
+    }
+  });
+  if (parsed.values.help) {
+    console.log(USAGE);
+    return;
+  }
+  const inputs = resolveCoverageInputs(parsed.values);
+  if (
+    inputs.featureMapPath === undefined &&
+    inputs.requirementsPath === undefined &&
+    inputs.casePaths.length === 0
+  ) {
+    throw new Error("coverage requires --feature-map, --requirements, or --cases");
+  }
+  const { report, warnings } = await loadCoverageContext(inputs);
+  const { outPath, mdPath } = resolveOutputPair(
+    parsed.values,
+    path.join("artifacts", "coverage", "coverage-gap.json")
+  );
+  await mkdir(path.dirname(outPath), { recursive: true });
+  await mkdir(path.dirname(mdPath), { recursive: true });
+  await writeFile(outPath, JSON.stringify(report, null, 2), "utf8");
+  await writeFile(mdPath, renderCoverageGapMarkdown(report), "utf8");
+  for (const warning of warnings) console.error(`warn: ${warning}`);
+  if (parsed.values.json) {
+    console.log(JSON.stringify(report, null, 2));
+    return;
+  }
+  printCoverageSummary(report, outPath, mdPath);
+}
+
+async function supplementCommand(args: string[]): Promise<void> {
+  const parsed = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      gap: { type: "string" },
+      "feature-map": { type: "string" },
+      requirements: { type: "string" },
+      cases: { type: "string", multiple: true },
+      "alias-config": { type: "string" },
+      exclude: { type: "string", multiple: true },
+      "include-noise": { type: "boolean" },
+      "covered-threshold": { type: "string" },
+      "mapped-threshold": { type: "string" },
+      "ambiguous-threshold": { type: "string" },
+      "requirement-threshold": { type: "string" },
+      project: { type: "string" },
+      env: { type: "string" },
+      out: { type: "string" },
+      md: { type: "string" },
+      prefix: { type: "string" },
+      "include-ambiguous": { type: "boolean" },
+      max: { type: "string" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" }
+    }
+  });
+  if (parsed.values.help) {
+    console.log(USAGE);
+    return;
+  }
+  const warnings: string[] = [];
+  const existingIds: string[] = [];
+  let gapReport: CoverageReport;
+  let sourceCoverage: string | null = null;
+  if (parsed.values.gap !== undefined) {
+    const gapPath = path.resolve(process.cwd(), parsed.values.gap);
+    gapReport = await loadCoverageGapFile(gapPath);
+    sourceCoverage = gapPath;
+    if (parsed.values.requirements !== undefined) {
+      const loaded = await loadRequirementsFile(
+        path.resolve(process.cwd(), parsed.values.requirements)
+      );
+      warnings.push(...loaded.warnings);
+      for (const item of loaded.cases) existingIds.push(item.id);
+    }
+    const casePaths = (parsed.values.cases ?? []).map((item) =>
+      path.resolve(process.cwd(), item)
+    );
+    if (casePaths.length > 0) {
+      const loaded = await loadCasesFromPaths(casePaths);
+      warnings.push(...loaded.warnings);
+      for (const item of loaded.cases) existingIds.push(item.id);
+    }
+  } else {
+    const inputs = resolveCoverageInputs(parsed.values);
+    if (
+      inputs.featureMapPath === undefined &&
+      inputs.requirementsPath === undefined &&
+      inputs.casePaths.length === 0
+    ) {
+      throw new Error("supplement requires --gap or --feature-map/--requirements/--cases");
+    }
+    const context = await loadCoverageContext(inputs);
+    gapReport = context.report;
+    warnings.push(...context.warnings);
+  }
+
+  const supplementOptions: SupplementOptions = {
+    prefix: parsed.values.prefix ?? "TC-SUP",
+    includeAmbiguous: parsed.values["include-ambiguous"] ?? false,
+    maxCases:
+      parsed.values.max !== undefined ? parseInteger(parsed.values.max, "max", 0) : 0,
+    existingCaseIds: existingIds,
+    sourceCoverage
+  };
+  if (parsed.values.project !== undefined) {
+    supplementOptions.project = parsed.values.project;
+  } else if (gapReport.project) {
+    supplementOptions.project = gapReport.project;
+  }
+  const result = generateSupplementalCases(gapReport, supplementOptions);
+  const { outPath, mdPath } = resolveOutputPair(
+    parsed.values,
+    path.join("artifacts", "coverage", "supplemental-cases.json")
+  );
+  await mkdir(path.dirname(outPath), { recursive: true });
+  await mkdir(path.dirname(mdPath), { recursive: true });
+  await writeFile(outPath, JSON.stringify(result, null, 2), "utf8");
+  await writeFile(mdPath, renderSupplementalCasesMarkdown(result), "utf8");
+  for (const warning of warnings) console.error(`warn: ${warning}`);
+  if (parsed.values.json) {
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+  printSupplementSummary(result, outPath, mdPath);
+}
+
+async function loadCoverageContext(
+  inputs: CoverageInputs
+): Promise<{ report: CoverageReport; warnings: string[] }> {
+  const warnings: string[] = [];
+  let featureMap: FeatureMapInput = { features: [] };
+  if (inputs.featureMapPath !== undefined) {
+    featureMap = await loadFeatureMapFile(inputs.featureMapPath);
+  }
+  const requirements: CoverageRequirement[] = [];
+  const caseById = new Map<string, CoverageCase>();
+  if (inputs.requirementsPath !== undefined) {
+    const loaded = await loadRequirementsFile(inputs.requirementsPath);
+    requirements.push(...loaded.requirements);
+    warnings.push(...loaded.warnings);
+    for (const item of loaded.cases) {
+      if (!caseById.has(item.id)) caseById.set(item.id, item);
+    }
+  }
+  if (inputs.casePaths.length > 0) {
+    const loaded = await loadCasesFromPaths(inputs.casePaths);
+    warnings.push(...loaded.warnings);
+    for (const item of loaded.cases) {
+      if (!caseById.has(item.id)) caseById.set(item.id, item);
+    }
+  }
+
+  const aliases: Record<string, string[] | string> = {};
+  const excludePatterns = [...inputs.exclude];
+  if (inputs.aliasConfigPath !== undefined) {
+    const loaded = await loadAliasConfigFile(inputs.aliasConfigPath);
+    Object.assign(aliases, loaded.aliases);
+    excludePatterns.push(...loaded.excludePatterns);
+  }
+
+  const options: CoverageOptions = {
+    includeNoise: inputs.includeNoise,
+    aliases,
+    excludePatterns,
+    featureMapPath: inputs.featureMapPath ?? null,
+    requirementsPath: inputs.requirementsPath ?? null,
+    casePaths: inputs.casePaths
+  };
+  if (inputs.project !== undefined) options.project = inputs.project;
+  if (inputs.env !== undefined) options.env = inputs.env;
+  if (inputs.thresholds.covered !== undefined) {
+    options.coveredThreshold = inputs.thresholds.covered;
+  }
+  if (inputs.thresholds.mapped !== undefined) {
+    options.mappedThreshold = inputs.thresholds.mapped;
+  }
+  if (inputs.thresholds.ambiguous !== undefined) {
+    options.ambiguousThreshold = inputs.thresholds.ambiguous;
+  }
+  if (inputs.thresholds.requirement !== undefined) {
+    options.requirementThreshold = inputs.thresholds.requirement;
+  }
+
+  const report = analyzeCoverageGap({
+    featureMap,
+    requirements,
+    cases: Array.from(caseById.values()),
+    options
+  });
+  return { report, warnings };
+}
+
+function resolveCoverageInputs(values: CoverageCliValues): CoverageInputs {
+  const resolvePath = (value: string): string => path.resolve(process.cwd(), value);
+  const exclude = (values.exclude ?? [])
+    .flatMap((item) => item.split(","))
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  const inputs: CoverageInputs = {
+    casePaths: (values.cases ?? []).map(resolvePath),
+    exclude,
+    includeNoise: values["include-noise"] ?? false,
+    thresholds: {}
+  };
+  if (values["feature-map"] !== undefined) {
+    inputs.featureMapPath = resolvePath(values["feature-map"]);
+  }
+  if (values.requirements !== undefined) {
+    inputs.requirementsPath = resolvePath(values.requirements);
+  }
+  if (values["alias-config"] !== undefined) {
+    inputs.aliasConfigPath = resolvePath(values["alias-config"]);
+  }
+  if (values["covered-threshold"] !== undefined) {
+    inputs.thresholds.covered = parseThreshold(
+      values["covered-threshold"],
+      "covered-threshold"
+    );
+  }
+  if (values["mapped-threshold"] !== undefined) {
+    inputs.thresholds.mapped = parseThreshold(values["mapped-threshold"], "mapped-threshold");
+  }
+  if (values["ambiguous-threshold"] !== undefined) {
+    inputs.thresholds.ambiguous = parseThreshold(
+      values["ambiguous-threshold"],
+      "ambiguous-threshold"
+    );
+  }
+  if (values["requirement-threshold"] !== undefined) {
+    inputs.thresholds.requirement = parseThreshold(
+      values["requirement-threshold"],
+      "requirement-threshold"
+    );
+  }
+  if (values.project !== undefined) inputs.project = values.project;
+  if (values.env !== undefined) inputs.env = values.env;
+  return inputs;
+}
+
+function parseThreshold(value: string, name: string): number {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
+    throw new Error(`--${name} must be a number between 0 and 1`);
+  }
+  return parsed;
+}
+
+function resolveOutputPair(
+  values: { out?: string | undefined; md?: string | undefined },
+  defaultBase: string
+): { outPath: string; mdPath: string } {
+  const outPath =
+    values.out !== undefined
+      ? path.resolve(process.cwd(), values.out)
+      : path.resolve(process.cwd(), defaultBase);
+  const derivedMd = /\.json$/i.test(outPath)
+    ? outPath.replace(/\.json$/i, ".md")
+    : `${outPath}.md`;
+  const mdPath =
+    values.md !== undefined ? path.resolve(process.cwd(), values.md) : derivedMd;
+  return { outPath, mdPath };
+}
+
+function printCoverageSummary(report: CoverageReport, outPath: string, mdPath: string): void {
+  const summary = report.summary;
+  console.log(`Coverage report: ${outPath}`);
+  console.log(`Coverage markdown: ${mdPath}`);
+  console.log(`Project: ${report.project || "-"} (env: ${report.env || "-"})`);
+  console.log(
+    `Features: considered=${summary.consideredFeatures}/${summary.totalBaselineFeatures} covered=${summary.covered} mapped=${summary.mapped} ambiguous=${summary.ambiguous} gaps=${summary.gaps} (requirementWithoutCase=${summary.requirementWithoutCase})`
+  );
+  console.log(
+    `Coverage: ${summary.coverageRate}% (strict ${summary.strictCoverageRate}%)`
+  );
+  console.log(
+    `Requirements: total=${summary.requirementCount} withoutCases=${summary.requirementsWithoutCases} notObserved=${summary.requirementsNotObserved}`
+  );
+  if (report.gaps.length > 0) {
+    console.log("Gaps:");
+    for (const gap of report.gaps) {
+      console.log(`  - [${gap.id}] ${gap.label} (${gap.route || "-"}, ${gap.type})`);
+    }
+    console.log(`Next: autoqa supplement --gap ${outPath}`);
+  }
+}
+
+function printSupplementSummary(
+  report: { cases: Array<{ id: string; priority: string; title: string; risk: string }> },
+  outPath: string,
+  mdPath: string
+): void {
+  console.log(`Supplement candidates: ${report.cases.length} (dry-run, case files unchanged)`);
+  console.log(`Candidate JSON: ${outPath}`);
+  console.log(`Candidate markdown: ${mdPath}`);
+  for (const candidate of report.cases) {
+    console.log(`  - [${candidate.id}] ${candidate.priority} ${candidate.risk}: ${candidate.title}`);
   }
 }
 
