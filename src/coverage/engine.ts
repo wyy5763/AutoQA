@@ -13,11 +13,17 @@ import type {
   CaseMatchSource,
   CoverageCase,
   CoverageCaseMatch,
+  CoverageExecutionDenominator,
   CoverageExecutionOutcome,
+  CoverageExecutionStrategy,
   CoverageFeatureResult,
   CoverageIntegrity,
   CoverageIntegrityIssue,
+  CoverageMatchedFeature,
   CoverageOptions,
+  CoveragePassDenominator,
+  CoveragePassStrategy,
+  CoveragePolicy,
   CoverageReport,
   CoverageRequirement,
   CoverageRequirementMatch,
@@ -25,8 +31,10 @@ import type {
   CoverageSemanticSummary,
   CoverageStatus,
   CoverageThresholds,
+  FeatureExecutionStatus,
   NormalizedFeature,
   RequirementCoverageResult,
+  RequirementLinkedCase,
   SemanticReviewItem,
   SuggestedDslRisk,
   SupplementOptions,
@@ -40,6 +48,8 @@ interface CaseRecord {
   priority: string;
   req: string | null;
   lastResult: string | null;
+  executedAt: string | null;
+  runId: string | null;
   executed: boolean;
   outcome: CoverageExecutionOutcome | null;
   caseParts: string[];
@@ -57,6 +67,71 @@ interface RequirementRecord {
   cases: string[];
   missingCaseIds: string[];
   parts: string[];
+}
+
+export const DEFAULT_COVERAGE_POLICY: CoveragePolicy = {
+  executionStrategy: "any",
+  passStrategy: "all",
+  executionDenominator: "considered",
+  passDenominator: "considered"
+};
+
+export const COVERAGE_EXECUTION_STRATEGIES: readonly CoverageExecutionStrategy[] = [
+  "any",
+  "all",
+  "majority",
+  "primary"
+];
+
+export const COVERAGE_PASS_STRATEGIES: readonly CoveragePassStrategy[] = [
+  "any",
+  "all",
+  "all-executed",
+  "majority",
+  "primary"
+];
+
+export const COVERAGE_EXECUTION_DENOMINATORS: readonly CoverageExecutionDenominator[] = [
+  "considered",
+  "mapped"
+];
+
+export const COVERAGE_PASS_DENOMINATORS: readonly CoveragePassDenominator[] = [
+  "considered",
+  "mapped",
+  "executed"
+];
+
+export function resolveCoveragePolicy(
+  input?: Partial<CoveragePolicy> | null
+): CoveragePolicy {
+  const executionStrategy =
+    input?.executionStrategy ?? DEFAULT_COVERAGE_POLICY.executionStrategy;
+  if (!COVERAGE_EXECUTION_STRATEGIES.includes(executionStrategy)) {
+    throw new Error(
+      `Invalid coverage policy: executionStrategy must be one of ${COVERAGE_EXECUTION_STRATEGIES.join(", ")}`
+    );
+  }
+  const passStrategy = input?.passStrategy ?? DEFAULT_COVERAGE_POLICY.passStrategy;
+  if (!COVERAGE_PASS_STRATEGIES.includes(passStrategy)) {
+    throw new Error(
+      `Invalid coverage policy: passStrategy must be one of ${COVERAGE_PASS_STRATEGIES.join(", ")}`
+    );
+  }
+  const executionDenominator =
+    input?.executionDenominator ?? DEFAULT_COVERAGE_POLICY.executionDenominator;
+  if (!COVERAGE_EXECUTION_DENOMINATORS.includes(executionDenominator)) {
+    throw new Error(
+      `Invalid coverage policy: executionDenominator must be one of ${COVERAGE_EXECUTION_DENOMINATORS.join(", ")}`
+    );
+  }
+  const passDenominator = input?.passDenominator ?? DEFAULT_COVERAGE_POLICY.passDenominator;
+  if (!COVERAGE_PASS_DENOMINATORS.includes(passDenominator)) {
+    throw new Error(
+      `Invalid coverage policy: passDenominator must be one of ${COVERAGE_PASS_DENOMINATORS.join(", ")}`
+    );
+  }
+  return { executionStrategy, passStrategy, executionDenominator, passDenominator };
 }
 
 export interface RiskAssessment {
@@ -100,22 +175,139 @@ export function normalizeExecutionResult(
   return { raw, outcome: "unknown" };
 }
 
+interface ExecutionCandidate {
+  timeMs: number | null;
+  runId: string | null;
+  executedAt: string | null;
+  rawResult: string | null;
+  index: number;
+}
+
+function parseExecutionTimestamp(value: string | null | undefined): number | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!/^\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(trimmed)) return null;
+  const normalized = trimmed
+    .replace(/\//g, "-")
+    .replace(
+      /^(\d{4})-(\d{1,2})-(\d{1,2})/,
+      (_match, year: string, month: string, day: string) =>
+        `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`
+    )
+    .replace(" ", "T");
+  const parsed = Date.parse(normalized);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function naturalCompare(left: string, right: string): number {
+  const leftParts = left.match(/\d+|\D+/g) ?? [];
+  const rightParts = right.match(/\d+|\D+/g) ?? [];
+  const length = Math.min(leftParts.length, rightParts.length);
+  for (let index = 0; index < length; index += 1) {
+    const a = leftParts[index] ?? "";
+    const b = rightParts[index] ?? "";
+    const aNumeric = /^\d+$/.test(a);
+    const bNumeric = /^\d+$/.test(b);
+    if (aNumeric && bNumeric) {
+      const diff = Number(a) - Number(b);
+      if (diff !== 0) return diff < 0 ? -1 : 1;
+      if (a.length !== b.length) return a.length < b.length ? -1 : 1;
+    } else if (a !== b) {
+      return a < b ? -1 : 1;
+    }
+  }
+  return leftParts.length - rightParts.length;
+}
+
+function isNewerCandidate(
+  candidate: ExecutionCandidate,
+  current: ExecutionCandidate
+): boolean {
+  const candidateHasTime = candidate.timeMs !== null;
+  const currentHasTime = current.timeMs !== null;
+  if (candidateHasTime !== currentHasTime) return candidateHasTime;
+  if (
+    candidateHasTime &&
+    currentHasTime &&
+    candidate.timeMs !== current.timeMs
+  ) {
+    return (candidate.timeMs ?? 0) > (current.timeMs ?? 0);
+  }
+  const candidateHasRun = candidate.runId !== null;
+  const currentHasRun = current.runId !== null;
+  if (candidateHasRun !== currentHasRun) return candidateHasRun;
+  if (candidate.runId !== null && current.runId !== null) {
+    const comparison = naturalCompare(candidate.runId, current.runId);
+    if (comparison !== 0) return comparison > 0;
+  }
+  return candidate.index > current.index;
+}
+
+function selectLatestExecution(caseItem: CoverageCase): {
+  raw: string | null;
+  outcome: CoverageExecutionOutcome | null;
+  executed: boolean;
+  executedAt: string | null;
+  runId: string | null;
+} {
+  const executions = caseItem.executions ?? [];
+  const candidates: ExecutionCandidate[] = executions.map((execution, index) => ({
+    timeMs:
+      parseExecutionTimestamp(execution.executedAt) ??
+      parseExecutionTimestamp(execution.date),
+    runId:
+      typeof execution.runId === "string" && execution.runId.trim().length > 0
+        ? execution.runId.trim()
+        : null,
+    executedAt: execution.executedAt ?? execution.date ?? null,
+    rawResult: execution.result ?? null,
+    index
+  }));
+  const legacyResult = normalizeExecutionResult(caseItem.lastResult ?? null);
+  if (legacyResult.raw !== null || caseItem.lastExecuted) {
+    candidates.push({
+      timeMs: parseExecutionTimestamp(caseItem.lastExecuted),
+      runId: null,
+      executedAt: caseItem.lastExecuted ?? null,
+      rawResult: legacyResult.raw,
+      index: -1
+    });
+  }
+  if (candidates.length === 0) {
+    return { raw: null, outcome: null, executed: false, executedAt: null, runId: null };
+  }
+  let selected = candidates[0] as ExecutionCandidate;
+  for (const candidate of candidates.slice(1)) {
+    if (isNewerCandidate(candidate, selected)) selected = candidate;
+  }
+  const selectedResult = normalizeExecutionResult(selected.rawResult);
+  const normalized = normalizeExecutionResult(selectedResult.raw ?? legacyResult.raw);
+  const executed =
+    executions.length > 0 ||
+    normalized.raw !== null ||
+    (typeof caseItem.lastExecuted === "string" && caseItem.lastExecuted.trim().length > 0);
+  return {
+    raw: normalized.raw,
+    outcome: executed ? normalized.outcome ?? "unknown" : null,
+    executed,
+    executedAt: selected.executedAt,
+    runId: selected.runId
+  };
+}
+
 function toCaseRecord(caseItem: CoverageCase, requirement?: RequirementRecord): CaseRecord {
   const executions = caseItem.executions ?? [];
-  const lastExecution = executions[executions.length - 1];
-  const lastResult = normalizeExecutionResult(
-    caseItem.lastResult ?? lastExecution?.result ?? null
-  );
-  const executed = executions.length > 0 || lastResult.raw !== null;
-  const outcome = executed ? (lastResult.outcome ?? "unknown") : null;
+  const latest = selectLatestExecution(caseItem);
   return {
     id: caseItem.id,
     title: caseItem.title,
     priority: caseItem.priority ?? "",
     req: caseItem.req ?? null,
-    lastResult: lastResult.raw,
-    executed,
-    outcome,
+    lastResult: latest.raw,
+    executedAt: latest.executedAt,
+    runId: latest.runId,
+    executed: latest.executed,
+    outcome: latest.outcome,
     caseParts: nonEmpty([caseItem.id, caseItem.title, caseItem.priority, ...(caseItem.tags ?? [])]),
     stepParts: nonEmpty(caseItem.stepTexts ?? []),
     assertionParts: nonEmpty(caseItem.assertionTexts ?? []),
@@ -164,10 +356,13 @@ function buildRecommendations(input: {
   allFeatures: NormalizedFeature[];
   featureMapPath: string | null;
   integrity: CoverageIntegrity;
+  policy: CoveragePolicy;
   notExecutedFeatures: number;
   failedFeatures: number;
   executedFeatures: number;
-  consideredFeatures: number;
+  passedFeatures: number;
+  executionDenominatorCount: number;
+  passDenominatorCount: number;
   executionRate: number;
   passRate: number;
   semanticReviewCount: number;
@@ -180,10 +375,13 @@ function buildRecommendations(input: {
     allFeatures,
     featureMapPath,
     integrity,
+    policy,
     notExecutedFeatures,
     failedFeatures,
     executedFeatures,
-    consideredFeatures,
+    passedFeatures,
+    executionDenominatorCount,
+    passDenominatorCount,
     executionRate,
     passRate,
     semanticReviewCount
@@ -227,12 +425,12 @@ function buildRecommendations(input: {
   }
   if (notExecutedFeatures > 0) {
     recommendations.push(
-      `有 ${notExecutedFeatures} 个已映射功能缺少执行记录：当前执行覆盖率 ${executionRate}%（${executedFeatures}/${consideredFeatures}），应补充实际执行。`
+      `有 ${notExecutedFeatures} 个已映射功能未满足执行策略（executionStrategy=${policy.executionStrategy}）或缺少执行记录：当前执行覆盖率 ${executionRate}%（${executedFeatures}/${executionDenominatorCount}），应补充实际执行。`
     );
   }
   if (failedFeatures > 0) {
     recommendations.push(
-      `有 ${failedFeatures} 个已映射功能最近执行未通过或阻塞：当前测试通过覆盖率 ${passRate}%，请优先处理失败用例。`
+      `有 ${failedFeatures} 个已映射功能未满足通过策略（passStrategy=${policy.passStrategy}）或最近执行未通过：当前测试通过覆盖率 ${passRate}%（${passedFeatures}/${passDenominatorCount}），请优先处理失败用例。`
     );
   }
   if (featureMapPath && allFeatures.length === 0) {
@@ -375,7 +573,9 @@ function toCaseMatch(
     req: record.req,
     matchSource,
     executed: record.executed,
-    outcome: record.outcome
+    outcome: record.outcome,
+    executedAt: record.executedAt,
+    runId: record.runId
   };
 }
 
@@ -497,16 +697,16 @@ function applySemanticPass(input: {
         reason: suggestion.reason ?? "人工确认语义映射",
         source: suggestion.source ?? "semantic"
       });
+      const semanticMatch = toCaseMatch(caseRecord, suggestion.confidence, "semantic");
       if (feature.status !== "COVERED") {
-        const semanticMatch = toCaseMatch(caseRecord, suggestion.confidence, "semantic");
         feature.status = "MAPPED";
         feature.reason = `人工确认语义映射到用例 ${caseRecord.id}（置信度 ${suggestion.confidence.toFixed(2)}）`;
         feature.bestCase = semanticMatch;
-        feature.caseMatches = [
-          semanticMatch,
-          ...feature.caseMatches.filter((match) => match.id !== caseRecord.id)
-        ].slice(0, 5);
       }
+      feature.caseMatches = [
+        semanticMatch,
+        ...feature.caseMatches.filter((match) => match.id !== caseRecord.id)
+      ].slice(0, 5);
       continue;
     }
 
@@ -527,47 +727,183 @@ function applySemanticPass(input: {
   return semantic;
 }
 
-function applyExecutionEvaluation(
-  featureResults: CoverageFeatureResult[],
-  cases: CaseRecord[],
-  thresholds: CoverageThresholds
-): void {
+function applyExecutionEvaluation(input: {
+  featureResults: CoverageFeatureResult[];
+  cases: CaseRecord[];
+  thresholds: CoverageThresholds;
+  policy: CoveragePolicy;
+  requirementOrder: string[];
+  requirementScoresByFeature: Map<string, Map<string, number>>;
+}): void {
+  const {
+    featureResults,
+    cases,
+    thresholds,
+    policy,
+    requirementOrder,
+    requirementScoresByFeature
+  } = input;
   const caseRecordById = new Map(cases.map((record) => [record.id, record]));
   for (const feature of featureResults) {
     const mapped = feature.status === "COVERED" || feature.status === "MAPPED";
-    if (!mapped || !feature.bestCase) {
+    const matchedIds: string[] = [];
+    if (mapped) {
+      const matchedSet = new Set<string>();
+      const addCaseId = (caseId: string): void => {
+        if (matchedSet.has(caseId) || !caseRecordById.has(caseId)) return;
+        matchedSet.add(caseId);
+        matchedIds.push(caseId);
+      };
+      if (feature.bestCase) addCaseId(feature.bestCase.id);
+      for (const match of feature.caseMatches) {
+        if (match.score >= thresholds.mapped || match.matchSource === "semantic") {
+          addCaseId(match.id);
+        }
+      }
+    }
+    feature.matchedCaseIds = matchedIds;
+
+    const directRequirementScores = requirementScoresByFeature.get(feature.id);
+    feature.matchedRequirementIds = requirementOrder.filter((requirementId) => {
+      const score = directRequirementScores?.get(requirementId) ?? 0;
+      if (score >= thresholds.requirement) return true;
+      return matchedIds.some((caseId) => caseRecordById.get(caseId)?.req === requirementId);
+    });
+
+    feature.executionSummary = {
+      linkedCases: 0,
+      executedCases: 0,
+      passedCases: 0,
+      failedCases: 0,
+      unknownCases: 0,
+      notExecutedCases: 0,
+      executionStrategy: policy.executionStrategy,
+      passStrategy: policy.passStrategy
+    };
+    const resetNotMapped = (): void => {
       feature.executed = false;
       feature.passed = false;
       feature.executionStatus = "not-mapped";
       feature.executionResult = null;
-      feature.matchedCaseIds = [];
+      feature.executionAt = null;
+    };
+    if (!mapped || matchedIds.length === 0) {
+      resetNotMapped();
       continue;
     }
-    const bestCase = feature.bestCase;
-    const record = caseRecordById.get(bestCase.id);
-    const executed = record ? record.executed : bestCase.executed;
-    const outcome = record ? record.outcome : bestCase.outcome;
-    feature.executed = executed;
-    feature.passed = executed && outcome === "passed";
-    feature.executionStatus = !executed
-      ? "not-executed"
-      : outcome === "passed"
-        ? "passed"
-        : outcome === "failed"
-          ? "failed"
-          : "unknown";
-    feature.executionResult = record ? record.lastResult : bestCase.lastResult;
-    const matched = new Set<string>([bestCase.id]);
-    for (const match of feature.caseMatches) {
-      if (match.score >= thresholds.mapped) matched.add(match.id);
+
+    const records: CaseRecord[] = [];
+    for (const caseId of matchedIds) {
+      const record = caseRecordById.get(caseId);
+      if (record) records.push(record);
     }
-    feature.matchedCaseIds = Array.from(matched);
+    const primary =
+      records.find((record) => record.id === feature.bestCase?.id) ?? records[0];
+    if (!primary) {
+      resetNotMapped();
+      continue;
+    }
+
+    const linkedCases = records.length;
+    const executedRecords = records.filter((record) => record.executed);
+    const passedCases = executedRecords.filter((record) => record.outcome === "passed").length;
+    const failedCases = executedRecords.filter((record) => record.outcome === "failed").length;
+    const unknownCases = executedRecords.filter((record) => record.outcome === "unknown").length;
+    const executedCases = executedRecords.length;
+    const notExecutedCases = linkedCases - executedCases;
+
+    let executed: boolean;
+    switch (policy.executionStrategy) {
+      case "all":
+        executed = executedCases === linkedCases;
+        break;
+      case "majority":
+        executed = executedCases * 2 > linkedCases;
+        break;
+      case "primary":
+        executed = primary.executed;
+        break;
+      case "any":
+      default:
+        executed = executedCases > 0;
+        break;
+    }
+
+    let passSatisfied: boolean;
+    switch (policy.passStrategy) {
+      case "any":
+        passSatisfied = passedCases > 0;
+        break;
+      case "all-executed":
+        passSatisfied = executedCases > 0 && failedCases === 0 && unknownCases === 0;
+        break;
+      case "majority":
+        passSatisfied = passedCases * 2 > linkedCases;
+        break;
+      case "primary":
+        passSatisfied = primary.executed && primary.outcome === "passed";
+        break;
+      case "all":
+      default:
+        passSatisfied = executedCases === linkedCases && passedCases === linkedCases;
+        break;
+    }
+    const passed = executed && passSatisfied;
+
+    let executionStatus: FeatureExecutionStatus;
+    if (!executed) {
+      executionStatus = executedCases > 0 ? "partial" : "not-executed";
+    } else if (passed) {
+      executionStatus = "passed";
+    } else if (failedCases > 0) {
+      executionStatus = "failed";
+    } else if (unknownCases > 0) {
+      executionStatus = "unknown";
+    } else if (notExecutedCases > 0) {
+      executionStatus = "partial";
+    } else {
+      executionStatus = "failed";
+    }
+
+    const executedAtValues = records
+      .map((record) => record.executedAt)
+      .filter((value): value is string => typeof value === "string" && value.length > 0);
+    const timedValues = executedAtValues
+      .map((value) => ({
+        value,
+        time: parseExecutionTimestamp(value) ?? Number.NEGATIVE_INFINITY
+      }))
+      .filter((item) => Number.isFinite(item.time))
+      .sort((a, b) => b.time - a.time);
+    const executionAt =
+      timedValues[0]?.value ?? primary.executedAt ?? executedAtValues[0] ?? null;
+    const resultRecord =
+      primary.lastResult !== null
+        ? primary
+        : records.find((record) => record.lastResult !== null) ?? primary;
+
+    feature.executed = executed;
+    feature.passed = passed;
+    feature.executionStatus = executionStatus;
+    feature.executionResult = resultRecord.lastResult;
+    feature.executionAt = executionAt;
+    feature.executionSummary = {
+      linkedCases,
+      executedCases,
+      passedCases,
+      failedCases,
+      unknownCases,
+      notExecutedCases,
+      executionStrategy: policy.executionStrategy,
+      passStrategy: policy.passStrategy
+    };
   }
 }
 
 export function analyzeCoverageGap(input: AnalyzeCoverageInput): CoverageReport {
   const options = input.options ?? {};
   const thresholds = resolveThresholds(options);
+  const policy = resolveCoveragePolicy(options.policy);
   const aliases = options.aliases ?? {};
   const excludePatterns = options.excludePatterns ?? [];
   const includeNoise = options.includeNoise ?? false;
@@ -612,11 +948,9 @@ export function analyzeCoverageGap(input: AnalyzeCoverageInput): CoverageReport 
   );
   const requirements = requirementRecords;
 
-  const requirementFeatureScores = requirements.map((requirement) => ({
-    id: requirement.id,
-    best: 0,
-    features: [] as Array<{ id: string; label: string; score: number }>
-  }));
+  const requirementScoresByFeature = new Map<string, Map<string, number>>();
+  const requirementBestScores = new Map<string, number>();
+  const requirementOrder = requirements.map((requirement) => requirement.id);
   const featureResults: CoverageFeatureResult[] = [];
 
   for (const feature of considered) {
@@ -628,31 +962,33 @@ export function analyzeCoverageGap(input: AnalyzeCoverageInput): CoverageReport 
       .filter((match) => match.score >= thresholds.ambiguous)
       .sort((a, b) => b.score - a.score);
 
-    const reqMatches: CoverageRequirementMatch[] = requirements
-      .map((requirement) => {
-        let score = maxSimilarityToParts(feature.label, requirement.parts, aliases);
-        const boosted = caseMatches.some(
-          (match) =>
-            (requirement.cases ?? []).includes(match.id) && match.score >= thresholds.mapped
-        );
-        if (boosted) score = Math.min(1, score + 0.14);
-        return {
-          id: requirement.id,
-          title: requirement.title,
-          score: Number(score.toFixed(3)),
-          caseCount: (requirement.cases ?? []).length
-        };
-      })
+    const allRequirementMatches: CoverageRequirementMatch[] = requirements.map((requirement) => {
+      let score = maxSimilarityToParts(feature.label, requirement.parts, aliases);
+      const boosted = caseMatches.some(
+        (match) =>
+          (requirement.cases ?? []).includes(match.id) && match.score >= thresholds.mapped
+      );
+      if (boosted) score = Math.min(1, score + 0.14);
+      return {
+        id: requirement.id,
+        title: requirement.title,
+        score: Number(score.toFixed(3)),
+        caseCount: (requirement.cases ?? []).length
+      };
+    });
+    requirementScoresByFeature.set(
+      feature.id,
+      new Map(allRequirementMatches.map((match) => [match.id, match.score]))
+    );
+    for (const match of allRequirementMatches) {
+      requirementBestScores.set(
+        match.id,
+        Math.max(requirementBestScores.get(match.id) ?? 0, match.score)
+      );
+    }
+    const reqMatches = allRequirementMatches
       .filter((match) => match.score >= thresholds.ambiguous)
       .sort((a, b) => b.score - a.score);
-
-    for (const match of reqMatches) {
-      const target = requirementFeatureScores.find((item) => item.id === match.id);
-      if (target) {
-        target.best = Math.max(target.best, match.score);
-        target.features.push({ id: feature.id, label: feature.label, score: match.score });
-      }
-    }
 
     const bestCase = caseMatches[0] ?? null;
     const bestRequirement = reqMatches[0] ?? null;
@@ -706,10 +1042,22 @@ export function analyzeCoverageGap(input: AnalyzeCoverageInput): CoverageReport 
       requirementMatches: reqMatches.slice(0, 5),
       source: feature.source,
       matchedCaseIds: [],
+      matchedRequirementIds: [],
       executed: false,
       passed: false,
       executionStatus: "not-mapped",
-      executionResult: null
+      executionResult: null,
+      executionAt: null,
+      executionSummary: {
+        linkedCases: 0,
+        executedCases: 0,
+        passedCases: 0,
+        failedCases: 0,
+        unknownCases: 0,
+        notExecutedCases: 0,
+        executionStrategy: policy.executionStrategy,
+        passStrategy: policy.passStrategy
+      }
     });
   }
 
@@ -719,7 +1067,14 @@ export function analyzeCoverageGap(input: AnalyzeCoverageInput): CoverageReport 
     featureResults,
     cases
   });
-  applyExecutionEvaluation(featureResults, cases, thresholds);
+  applyExecutionEvaluation({
+    featureResults,
+    cases,
+    thresholds,
+    policy,
+    requirementOrder,
+    requirementScoresByFeature
+  });
 
   const gapStatuses = new Set<CoverageStatus>(["GAP", "REQUIREMENT_WITHOUT_CASE"]);
   const gaps = featureResults.filter((feature) => gapStatuses.has(feature.status));
@@ -727,15 +1082,38 @@ export function analyzeCoverageGap(input: AnalyzeCoverageInput): CoverageReport 
     (feature) => feature.status === "AMBIGUOUS" || feature.status === "MAPPED"
   );
 
+  const caseRecordById = new Map(cases.map((record) => [record.id, record]));
   const requirementResults: RequirementCoverageResult[] = requirements.map((requirement) => {
-    const scoreInfo = requirementFeatureScores.find((item) => item.id === requirement.id) ?? {
-      id: requirement.id,
-      best: 0,
-      features: []
-    };
-    const caseCount = (requirement.cases ?? []).length;
+    const linkedCaseIds = requirement.cases ?? [];
+    const linkedCases: RequirementLinkedCase[] = [];
+    for (const caseId of linkedCaseIds) {
+      const record = caseRecordById.get(caseId);
+      if (!record) continue;
+      linkedCases.push({
+        id: record.id,
+        title: record.title,
+        executed: record.executed,
+        outcome: record.outcome,
+        passed: record.executed && record.outcome === "passed",
+        lastResult: record.lastResult,
+        executedAt: record.executedAt
+      });
+    }
+    const matchedFeatures: CoverageMatchedFeature[] = [];
+    for (const feature of featureResults) {
+      if (!feature.matchedRequirementIds.includes(requirement.id)) continue;
+      const score = requirementScoresByFeature.get(feature.id)?.get(requirement.id) ?? 0;
+      matchedFeatures.push({
+        id: feature.id,
+        label: feature.label,
+        score: Number(score.toFixed(3))
+      });
+    }
+    matchedFeatures.sort((a, b) => b.score - a.score);
+    const caseCount = linkedCaseIds.length;
     const withoutCases = caseCount === 0;
-    const notObserved = !withoutCases && scoreInfo.best < thresholds.requirement;
+    const observedInBaseline = matchedFeatures.length > 0;
+    const notObserved = !withoutCases && !observedInBaseline;
     return {
       id: requirement.id,
       title: requirement.title,
@@ -743,12 +1121,11 @@ export function analyzeCoverageGap(input: AnalyzeCoverageInput): CoverageReport 
       caseCount,
       missingCaseIds: requirement.missingCaseIds,
       withoutCases,
-      observedInBaseline: scoreInfo.best >= thresholds.requirement,
+      observedInBaseline,
       notObserved,
-      bestPageFeatureScore: Number(scoreInfo.best.toFixed(3)),
-      matchedFeatures: [...scoreInfo.features]
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 5)
+      bestPageFeatureScore: Number((requirementBestScores.get(requirement.id) ?? 0).toFixed(3)),
+      matchedFeatures: matchedFeatures.slice(0, 5),
+      linkedCases
     };
   });
 
@@ -759,18 +1136,27 @@ export function analyzeCoverageGap(input: AnalyzeCoverageInput): CoverageReport 
     (feature) => feature.status === "REQUIREMENT_WITHOUT_CASE"
   ).length;
   const gap = featureResults.filter((feature) => feature.status === "GAP").length;
+  const mappedFeatures = covered + mapped;
   const executedFeatures = featureResults.filter((feature) => feature.executed).length;
   const passedFeatures = featureResults.filter((feature) => feature.passed).length;
   const failedFeatures = featureResults.filter(
     (feature) => feature.executionStatus === "failed"
   ).length;
   const notExecutedFeatures = featureResults.filter(
-    (feature) => feature.executionStatus === "not-executed"
+    (feature) => feature.executionStatus !== "not-mapped" && !feature.executed
   ).length;
   const mappingRate = percent(covered + mapped, considered.length);
   const strictMappingRate = percent(covered, considered.length);
-  const executionRate = percent(executedFeatures, considered.length);
-  const passRate = percent(passedFeatures, considered.length);
+  const executionDenominatorCount =
+    policy.executionDenominator === "mapped" ? mappedFeatures : considered.length;
+  const passDenominatorCount =
+    policy.passDenominator === "executed"
+      ? executedFeatures
+      : policy.passDenominator === "mapped"
+        ? mappedFeatures
+        : considered.length;
+  const executionRate = percent(executedFeatures, executionDenominatorCount);
+  const passRate = percent(passedFeatures, passDenominatorCount);
 
   const generatedAt = (options.now ?? (() => new Date()))().toISOString();
   return {
@@ -785,6 +1171,7 @@ export function analyzeCoverageGap(input: AnalyzeCoverageInput): CoverageReport 
       cases: options.casePaths ?? []
     },
     thresholds,
+    policy,
     summary: {
       totalBaselineFeatures: allFeatures.length,
       consideredFeatures: considered.length,
@@ -823,10 +1210,13 @@ export function analyzeCoverageGap(input: AnalyzeCoverageInput): CoverageReport 
       allFeatures,
       featureMapPath: options.featureMapPath ?? null,
       integrity,
+      policy,
       notExecutedFeatures,
       failedFeatures,
       executedFeatures,
-      consideredFeatures: considered.length,
+      passedFeatures,
+      executionDenominatorCount,
+      passDenominatorCount,
       executionRate,
       passRate,
       semanticReviewCount: semantic.reviewQueue.length

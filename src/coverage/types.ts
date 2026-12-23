@@ -15,7 +15,24 @@ export type FeatureExecutionStatus =
   | "failed"
   | "unknown"
   | "not-executed"
+  | "partial"
   | "not-mapped";
+export type CoverageExecutionStrategy = "any" | "all" | "majority" | "primary";
+export type CoveragePassStrategy =
+  | "any"
+  | "all"
+  | "all-executed"
+  | "majority"
+  | "primary";
+export type CoverageExecutionDenominator = "considered" | "mapped";
+export type CoveragePassDenominator = "considered" | "mapped" | "executed";
+
+export interface CoveragePolicy {
+  executionStrategy: CoverageExecutionStrategy;
+  passStrategy: CoveragePassStrategy;
+  executionDenominator: CoverageExecutionDenominator;
+  passDenominator: CoveragePassDenominator;
+}
 export type CaseMatchSource =
   | "case"
   | "steps"
@@ -48,6 +65,8 @@ export interface CoverageRequirement {
 export interface CoverageExecution {
   round?: string;
   date?: string;
+  executedAt?: string;
+  runId?: string;
   result?: string;
   note?: string;
 }
@@ -59,6 +78,7 @@ export interface CoverageCase {
   req?: string | null;
   tags?: string[];
   executions?: CoverageExecution[];
+  lastExecuted?: string;
   lastResult?: string | null;
   stepTexts?: string[];
   assertionTexts?: string[];
@@ -165,6 +185,7 @@ export interface CoverageOptions {
   excludePatterns?: string[];
   semanticSuggestions?: SemanticMatchSuggestion[];
   semanticThreshold?: number;
+  policy?: Partial<CoveragePolicy>;
   featureMapPath?: string | null;
   requirementsPath?: string | null;
   casePaths?: string[];
@@ -182,6 +203,8 @@ export interface CoverageCaseMatch {
   matchSource: CaseMatchSource;
   executed: boolean;
   outcome: CoverageExecutionOutcome | null;
+  executedAt: string | null;
+  runId: string | null;
 }
 
 export interface CoverageRequirementMatch {
@@ -189,6 +212,17 @@ export interface CoverageRequirementMatch {
   title: string;
   score: number;
   caseCount: number;
+}
+
+export interface FeatureExecutionSummary {
+  linkedCases: number;
+  executedCases: number;
+  passedCases: number;
+  failedCases: number;
+  unknownCases: number;
+  notExecutedCases: number;
+  executionStrategy: CoverageExecutionStrategy;
+  passStrategy: CoveragePassStrategy;
 }
 
 export interface CoverageFeatureResult {
@@ -207,16 +241,29 @@ export interface CoverageFeatureResult {
   requirementMatches: CoverageRequirementMatch[];
   source: string;
   matchedCaseIds: string[];
+  matchedRequirementIds: string[];
   executed: boolean;
   passed: boolean;
   executionStatus: FeatureExecutionStatus;
   executionResult: string | null;
+  executionAt: string | null;
+  executionSummary: FeatureExecutionSummary;
 }
 
 export interface CoverageMatchedFeature {
   id: string;
   label: string;
   score: number;
+}
+
+export interface RequirementLinkedCase {
+  id: string;
+  title: string;
+  executed: boolean;
+  outcome: CoverageExecutionOutcome | null;
+  passed: boolean;
+  lastResult: string | null;
+  executedAt: string | null;
 }
 
 export interface RequirementCoverageResult {
@@ -230,6 +277,7 @@ export interface RequirementCoverageResult {
   notObserved: boolean;
   bestPageFeatureScore: number;
   matchedFeatures: CoverageMatchedFeature[];
+  linkedCases: RequirementLinkedCase[];
 }
 
 export interface CoverageIntegrityIssue {
@@ -324,6 +372,7 @@ export interface CoverageReport {
   env: string;
   sources: CoverageSources;
   thresholds: CoverageThresholds;
+  policy: CoveragePolicy;
   summary: CoverageSummary;
   features: CoverageFeatureResult[];
   gaps: CoverageFeatureResult[];

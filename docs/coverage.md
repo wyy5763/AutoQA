@@ -1,6 +1,6 @@
-# Coverage gap analysis and supplemental cases (P5 / P5.1)
+# Coverage gap analysis and supplemental cases (P5 / P5.1 / P5.2)
 
-P5 migrates the tester-bak coverage workflow (`tools/lib/coverage-core.js`, `tools/coverage-gap.js`, `tools/supplement-cases.js`) into AutoQA as a pure, engine-independent module under `src/coverage/`. P5.1 upgrades the engine with three coverage dimensions, step/assertion-level matching, data-integrity validation, an advisory semantic-matching layer, and a conservative supplemental risk policy.
+P5 migrates the tester-bak coverage workflow (`tools/lib/coverage-core.js`, `tools/coverage-gap.js`, `tools/supplement-cases.js`) into AutoQA as a pure, engine-independent module under `src/coverage/`. P5.1 upgrades the engine with three coverage dimensions, step/assertion-level matching, data-integrity validation, an advisory semantic-matching layer, and a conservative supplemental risk policy. P5.2 refines coverage accuracy with multi-case aggregation, latest-execution-record selection, configurable coverage policies (execution/pass strategies and denominators) and requirement→feature→case three-layer associations.
 
 The analyzer consumes AutoQA feature maps produced by `autoqa explore` (or legacy tester-bak `page-baseline.json` files) plus requirements and test cases, and emits:
 
@@ -18,6 +18,7 @@ No browser runtime is required for coverage analysis or candidate generation.
 | Cases (`--cases`, repeatable, file or directory) | AutoQA Test DSL case JSON files (steps/assertions are extracted for matching), case arrays, tester-bak matrix files (`{ cases: [...] }`); directories are scanned recursively for `*.json` (skipping `node_modules` and dot directories) |
 | Aliases (`--alias-config`) | `{ "aliases": { "批量审批": ["提交审核"] }, "excludePatterns": ["^忽略"] }` or a raw alias map |
 | Semantic suggestions (`--semantic-suggestions`) | Advisory AI suggestions: `[{ featureId, caseId, confidence, reason?, source?, requirementId?, confirmed? }]`, or `{ suggestions: [...] }` / `{ matches: [...] }` |
+| Coverage policy (`--policy`) | `{ policy: { executionStrategy, passStrategy, executionDenominator, passDenominator } }` or a bare policy object; invalid enum values throw, unknown keys warn |
 
 Case/requirement links are merged bidirectionally: `requirement.cases` and `case.req` both contribute to the same relationship. Only case ids that actually exist in the case library count as linked cases (see integrity validation below). Duplicate case ids are ignored with a warning.
 
@@ -48,6 +49,16 @@ npm run cli -- supplement \
   --out artifacts/coverage/supplemental-cases.json \
   --md artifacts/coverage/supplemental-cases.md
 
+# Apply a coverage policy file (CLI strategy flags override file values)
+npm run cli -- coverage \
+  --feature-map feature-map.json \
+  --requirements matrix.json \
+  --policy coverage-policy.json \
+  --execution-strategy any \
+  --pass-strategy all-executed \
+  --execution-denominator mapped \
+  --pass-denominator executed
+
 # Or analyze + generate candidates in one step (same coverage inputs)
 npm run cli -- supplement \
   --feature-map feature-map.json \
@@ -66,6 +77,11 @@ npm run cli -- supplement \
 | `--alias-config <file>` | Alias and exclusion pattern config |
 | `--semantic-suggestions <file>` | Advisory semantic matching suggestions (never auto-accepted) |
 | `--semantic-threshold <n>` | Confidence threshold for high-priority review items, default `0.8` |
+| `--policy <file>` | Coverage policy JSON (strategies and denominators) |
+| `--execution-strategy <s>` | Execution aggregation: `any` (default), `all`, `majority`, `primary` |
+| `--pass-strategy <s>` | Pass aggregation: `any`, `all` (default), `all-executed`, `majority`, `primary` |
+| `--execution-denominator <d>` | Execution rate denominator: `considered` (default), `mapped` |
+| `--pass-denominator <d>` | Pass rate denominator: `considered` (default), `mapped`, `executed` |
 | `--exclude <regex>` | Extra feature exclusion regex (repeatable, comma-separated allowed) |
 | `--include-noise` | Include default noise features (logout, logo, pagination, ...) |
 | `--covered-threshold <n>` | Covered threshold, default `0.72` |
@@ -108,21 +124,103 @@ Requirement-side results also flag:
 - `notObserved`: the requirement is not observed in the feature baseline (possible collapsed entry, permission, unvisited route, or backend-only capability);
 - `missingCaseIds`: declared case ids that are not present in the case library.
 
-## Three coverage dimensions (P5.1)
+## Three coverage dimensions (P5.1 / P5.2)
 
 Text similarity alone is a **mapping** signal, not proof of test execution or success. Reports keep the three dimensions separate:
 
 | Dimension | Definition | Summary fields |
 | --- | --- | --- |
 | Feature mapping coverage | Features matched to existing cases (`COVERED + MAPPED`) / considered features | `mappingRate` (`coverageRate` kept for compatibility), `strictMappingRate` (`strictCoverageRate`) |
-| Test execution coverage | Mapped features whose primary matched case has execution data / considered features | `executionRate`, `executedFeatures`, `notExecutedFeatures` |
-| Test pass coverage | Mapped features whose primary matched case last result is pass / considered features | `passRate`, `passedFeatures`, `failedFeatures` |
+| Test execution coverage | Mapped features satisfying `executionStrategy` over all linked cases / denominator per `executionDenominator` (`considered` default, or `mapped`) | `executionRate`, `executedFeatures`, `notExecutedFeatures` |
+| Test pass coverage | Mapped features satisfying `executionStrategy` and `passStrategy` over all linked cases / denominator per `passDenominator` (`considered` default, `mapped` or `executed`) | `passRate`, `passedFeatures`, `failedFeatures` |
 
-Per-feature fields: `executed`, `passed`, `executionResult`, `executionStatus` (`passed` / `failed` / `unknown` / `not-executed` / `not-mapped`), and `matchedCaseIds`.
+Per-feature fields: `executed`, `passed`, `executionResult`, `executionAt`, `executionStatus` (`passed` / `failed` / `unknown` / `not-executed` / `partial` / `not-mapped`), `matchedCaseIds`, `matchedRequirementIds`, and `executionSummary`.
 
-- Execution data comes from `case.lastResult` or the latest `executions[]` entry; non-empty `executions` without a result counts as executed with outcome `unknown`.
+- Execution data is selected from `executions[]` / legacy `lastResult`/`lastExecuted` using the latest-record rules in P5.2 below; non-empty `executions` without any result counts as executed with outcome `unknown`.
 - Pass/fail normalization accepts `PASS`/`PASSED`/`SUCCESS`/`OK`/`通过`/`成功` as passed and `FAIL`/`FAILED`/`ERROR`/`BLOCKED`/`BROKEN`/`不通过`/`失败`/`阻塞` as failed; other values are `unknown`.
 - Only mapped features (`COVERED` / `MAPPED`) can be executed/passed; unmapped features report `executionStatus: "not-mapped"`.
+
+## Coverage policy and multi-case aggregation (P5.2)
+
+A feature can be linked to **multiple cases** (many-to-many). Linked cases are `matchedCaseIds`: the primary `bestCase`, every `caseMatches` entry with `score >= mappedThreshold`, and confirmed semantic mappings (`matchSource: "semantic"`). Execution and pass dimensions are aggregated over all linked cases according to `report.policy`:
+
+```json
+{
+  "executionStrategy": "any",
+  "passStrategy": "all",
+  "executionDenominator": "considered",
+  "passDenominator": "considered"
+}
+```
+
+These defaults preserve P5.1 single-case semantics. Policy values are resolved by `resolveCoveragePolicy(options.policy)`; invalid values throw `Invalid coverage policy: ... must be one of ...`. The policy comes from `--policy <file>` and/or CLI flags; CLI flags override file values.
+
+### Execution strategies (`executionStrategy`)
+
+Let `N = linkedCases`, `E = executedCases` (cases with any execution record), `P = passedCases`, `F = failedCases`, `U = unknownCases`, `NE = notExecutedCases = N - E`, and `primary` = the `bestCase` record (or first linked case).
+
+| Value | `executed = true` when |
+| --- | --- |
+| `any` (default) | `E > 0` |
+| `all` | `E === N` |
+| `majority` | `E * 2 > N` (strict majority of all linked cases) |
+| `primary` | the primary case has execution data |
+
+### Pass strategies (`passStrategy`)
+
+`passed` is always `executed && passSatisfied`, so pass coverage can never exceed execution coverage.
+
+| Value | `passSatisfied = true` when |
+| --- | --- |
+| `any` | `P > 0` |
+| `all` (default) | `E === N && P === N` (all linked cases executed and passed) |
+| `all-executed` | `E > 0 && F === 0 && U === 0` (all executed cases passed; unexecuted linked cases are allowed) |
+| `majority` | `P * 2 > N` (strict majority of all linked cases passed) |
+| `primary` | the primary case is executed and passed |
+
+### `executionStatus`
+
+| Status | Condition |
+| --- | --- |
+| `not-mapped` | Feature is not `COVERED`/`MAPPED`, or has no linked existing case |
+| `not-executed` | Mapped, `executed = false`, `E === 0` |
+| `partial` | Not `executed` but `E > 0` (strategy requires more coverage), or `executed` but not `passed` with no failed/unknown case due to unexecuted linked cases (`NE > 0`) |
+| `passed` | `executed && passed` |
+| `failed` | `executed && !passed && F > 0` |
+| `unknown` | `executed && !passed`, no failed case, `U > 0` |
+
+`executionSummary` on each feature: `{ linkedCases, executedCases, passedCases, failedCases, unknownCases, notExecutedCases, executionStrategy, passStrategy }`. `executionResult` is the primary case's latest result (falling back to the first linked case with a result); `executionAt` is the latest valid execution timestamp among linked cases. `notExecutedFeatures` counts mapped features with `executed = false` (including `partial`), so `executedFeatures + notExecutedFeatures = mapped feature count`; `failedFeatures` counts `executionStatus = "failed"`.
+
+### Denominators
+
+`mappingRate`/`strictMappingRate` always use `consideredFeatures` as denominator (`coverageRate`/`strictCoverageRate` remain compatibility aliases).
+
+| Policy | Denominator |
+| --- | --- |
+| `executionDenominator: "considered"` (default) | `consideredFeatures` |
+| `executionDenominator: "mapped"` | `COVERED + MAPPED` features |
+| `passDenominator: "considered"` (default) | `consideredFeatures` |
+| `passDenominator: "mapped"` | `COVERED + MAPPED` features |
+| `passDenominator: "executed"` | `executedFeatures` (pass rate among executed features) |
+
+Rates are `0` when the denominator is `0`.
+
+### Latest execution record selection
+
+When a case has multiple execution records, the analyzer picks one record from `executions[]` plus the legacy `lastResult`/`lastExecuted` pair:
+
+1. **Explicit time wins**: records with a valid timestamp (`executions[].executedAt`, else `executions[].date`, or case-level `lastExecuted` for the legacy record) are compared by timestamp; the newest wins. Dates accept `YYYY-MM-DD`/`YYYY/MM/DD` or ISO-like timestamps.
+2. **Execution ID breaks ties / orders undated records**: a non-null `executions[].runId` beats records without one; run ids are compared naturally (e.g. `run-10` > `run-2`).
+3. **Array order is the last fallback**: later `executions[]` entries win; the legacy `lastResult` candidate uses index `-1`, so a dated or `runId`-bearing execution record always beats stale `lastResult`.
+
+The selected record supplies `lastResult`/`outcome`/`executedAt`/`runId` (exposed on `CoverageCaseMatch`). If the selected execution record has no `result`, the legacy `lastResult` is used as a compatibility fallback; if neither has a result, the case is `executed` with outcome `unknown`. A non-empty `executions[]` or `lastExecuted` marks the case as executed. `parseCoverageCase()` parses `executions[].executedAt`, `executions[].runId` and case-level `lastExecuted` alongside the legacy fields.
+
+### Requirement → feature → case three-layer links
+
+- `feature.matchedRequirementIds`: requirement ids whose direct requirement score `>= requirementThreshold`, plus requirements referenced by any linked case (`case.req` of a case in `matchedCaseIds`) that exists in the requirements list.
+- `requirement.linkedCases`: `{ id, title, executed, outcome, passed, lastResult, executedAt }[]` for every existing case linked via `requirement.cases` or `case.req` (merged, deduplicated).
+- `requirement.matchedFeatures`: features whose `matchedRequirementIds` contains the requirement, sorted by requirement score (top 5).
+- A requirement counts as `observedInBaseline` when `matchedFeatures` is non-empty (direct score `>= requirementThreshold` or linked via a mapped feature's matched case); `notObserved = !withoutCases && !observedInBaseline`; `bestPageFeatureScore` is the best direct requirement score.
 
 ## Matching rules
 
@@ -204,6 +302,7 @@ Report fields: `summary.semanticReviewCount`, `summary.semanticAcceptedCount`, `
   "env": "https://staging.example",
   "sources": { "featureMap": "...", "requirements": "...", "cases": ["..."] },
   "thresholds": { "covered": 0.72, "mapped": 0.55, "ambiguous": 0.45, "requirement": 0.6 },
+  "policy": { "executionStrategy": "any", "passStrategy": "all", "executionDenominator": "considered", "passDenominator": "considered" },
   "summary": {
     "totalBaselineFeatures": 28,
     "consideredFeatures": 26,
@@ -240,6 +339,8 @@ Report fields: `summary.semanticReviewCount`, `summary.semanticAcceptedCount`, `
 }
 ```
 
+Per-feature results also include `matchedRequirementIds`, `executionAt`, `executionSummary` (`linkedCases`/`executedCases`/`passedCases`/`failedCases`/`unknownCases`/`notExecutedCases`/strategies); `bestCase` and `caseMatches` entries include `executedAt` and `runId`. Requirement results include `linkedCases` with per-case execution state.
+
 ### `SupplementalCase`
 
 | Field | Description |
@@ -263,7 +364,7 @@ Candidates are **not** counted as coverage; only existing cases contribute to ma
 
 ## Markdown outputs
 
-- `coverage-gap.md`: summary (mapping/execution/pass dimensions, integrity, semantic review), recommendations, integrity issue table, semantic review/rejected table, page-feature gap table (with execution status), weak-match table (with match source and execution status), requirement-side issues (including missing case ids).
+- `coverage-gap.md`: summary (mapping/execution/pass dimensions, integrity, semantic review, effective coverage policy), recommendations, integrity issue table, semantic review/rejected table, page-feature gap table (with execution status and matched requirements), weak-match table (with match source, execution status, linked-case execution summary and matched requirements), requirement-side issues (including missing case ids and linked cases with execution state).
 - `supplemental-cases.md`: candidate summary table (priority, page, source feature, type, risk, requires-approval, DSL risk suggestion, requirement link), per-case metadata including risk reason and numbered steps, plus a note that candidates are `CANDIDATE` / `PENDING`.
 
 ## Compatibility with tester-bak
@@ -272,10 +373,11 @@ Candidates are **not** counted as coverage; only existing cases contribute to ma
 - Feature ids (`PF-xxx`) and feature maps from tester-bak are preserved by `normalizeFeatures()`; AutoQA feature maps without explicit ids receive stable `u-<sha1-8>` ids.
 - AutoQA deliberately does not provide the old `--apply --yes` matrix backfill: candidate generation is dry-run only. Migration of approved candidates into AutoQA Test DSL cases is part of the later agent workflow (P7).
 - P5.1 differences from P5: summary/Markdown include three dimensions; requirement case counts ignore missing case ids; unknown risk is `unknown`/caution instead of read-only; supplemental cases include `requiresApproval` and `riskReason`.
+- P5.2 differences from P5.1: execution/pass are aggregated over all linked cases per `policy` (defaults keep single-case behavior); execution records are selected by explicit time/runId instead of always preferring `lastResult`; `executionStatus` adds `partial`; execution/pass denominators are configurable; features expose `matchedRequirementIds`/`executionSummary`/`executionAt` and requirements expose `linkedCases`.
 
 ## Verification
 
 ```bash
-npm test                     # includes tests/coverage.test.ts (ported tester-bak self-test, dimensions, steps/assertions, integrity, semantic gate, risk policy, IO/CLI tests)
+npm test                     # includes tests/coverage.test.ts (ported tester-bak self-test, dimensions, steps/assertions, integrity, semantic gate, risk policy, P5.2 multi-case aggregation/policy/execution-record selection/three-layer links, IO/CLI tests)
 npm run smoke:p5             # real Ego explore -> coverage analysis -> supplementary candidates
 ```

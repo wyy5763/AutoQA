@@ -93,6 +93,18 @@ async function main(): Promise<void> {
     console.log(
       `Integrity: ${report.integrity.valid ? "valid" : `${report.integrity.issueCount} issue(s)`} · Semantic review pending: ${report.semantic.reviewQueue.length}`
     );
+    console.log(
+      `Policy: executionStrategy=${report.policy.executionStrategy} · passStrategy=${report.policy.passStrategy} · executionDenominator=${report.policy.executionDenominator} · passDenominator=${report.policy.passDenominator}`
+    );
+    const summarizedFeature = report.features.find(
+      (feature) => feature.executionSummary.linkedCases > 0
+    );
+    if (summarizedFeature) {
+      const linked = summarizedFeature.executionSummary;
+      console.log(
+        `Feature ${summarizedFeature.id} ${summarizedFeature.label}: linkedCases=${linked.linkedCases} executed=${linked.executedCases} passed=${linked.passedCases} failed=${linked.failedCases} unknown=${linked.unknownCases} notExecuted=${linked.notExecutedCases}`
+      );
+    }
     console.log("Gaps:");
     for (const gap of report.gaps.slice(0, 10)) {
       console.log(`  - [${gap.id}] ${gap.label} (${gap.type}, ${gap.status})`);

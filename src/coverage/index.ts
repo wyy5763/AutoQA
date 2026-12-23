@@ -1,5 +1,10 @@
 export * from "./types.js";
 export {
+  COVERAGE_EXECUTION_DENOMINATORS,
+  COVERAGE_EXECUTION_STRATEGIES,
+  COVERAGE_PASS_DENOMINATORS,
+  COVERAGE_PASS_STRATEGIES,
+  DEFAULT_COVERAGE_POLICY,
   DEFAULT_THRESHOLDS,
   TYPE_LABELS,
   analyzeCoverageGap,
@@ -8,6 +13,7 @@ export {
   isNoiseFeature,
   normalizeExecutionResult,
   normalizeLabel,
+  resolveCoveragePolicy,
   similarity
 } from "./engine.js";
 export type { RiskAssessment } from "./engine.js";
@@ -22,6 +28,7 @@ export {
   loadAliasConfigFile,
   loadCasesFromPaths,
   loadCoverageGapFile,
+  loadCoveragePolicyFile,
   loadFeatureMapFile,
   loadRequirementsFile,
   loadSemanticSuggestionsFile,
@@ -30,6 +37,7 @@ export {
 export type {
   LoadedAliases,
   LoadedCases,
+  LoadedCoveragePolicy,
   LoadedRequirements,
   LoadedSemanticSuggestions
 } from "./io.js";

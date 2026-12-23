@@ -13,11 +13,16 @@ import type { ExploreOptions, ExploreResult } from "../explorer/types.js";
 import { createRunId, FileResultStore, type SavedRun } from "../storage/run-store.js";
 import { renderHtmlReport } from "../reporting/html-report.js";
 import {
+  COVERAGE_EXECUTION_DENOMINATORS,
+  COVERAGE_EXECUTION_STRATEGIES,
+  COVERAGE_PASS_DENOMINATORS,
+  COVERAGE_PASS_STRATEGIES,
   analyzeCoverageGap,
   generateSupplementalCases,
   loadAliasConfigFile,
   loadCasesFromPaths,
   loadCoverageGapFile,
+  loadCoveragePolicyFile,
   loadFeatureMapFile,
   loadRequirementsFile,
   loadSemanticSuggestionsFile,
@@ -26,7 +31,12 @@ import {
 } from "../coverage/index.js";
 import type {
   CoverageCase,
+  CoverageExecutionDenominator,
+  CoverageExecutionStrategy,
   CoverageOptions,
+  CoveragePassDenominator,
+  CoveragePassStrategy,
+  CoveragePolicy,
   CoverageReport,
   CoverageRequirement,
   FeatureMapInput,
@@ -92,6 +102,11 @@ Coverage options:
   --alias-config <file>    Alias/exclude config JSON ({ aliases, excludePatterns })
   --semantic-suggestions <file> Advisory AI semantic matching suggestions JSON
   --semantic-threshold <n> High-priority review threshold for semantic suggestions (default 0.8)
+  --policy <file>          Coverage policy JSON ({ policy: { executionStrategy, passStrategy, executionDenominator, passDenominator } })
+  --execution-strategy <s> Execution aggregation: any | all | majority | primary (default any)
+  --pass-strategy <s>      Pass aggregation: any | all | all-executed | majority | primary (default all)
+  --execution-denominator <d> Execution denominator: considered | mapped (default considered)
+  --pass-denominator <d>   Pass denominator: considered | mapped | executed (default considered)
   --exclude <regex>        Extra feature label exclusion pattern (repeatable)
   --include-noise          Include default noise features (logout, etc.)
   --covered-threshold <n>  Covered threshold (default 0.72)
@@ -469,6 +484,11 @@ interface CoverageCliValues {
   "alias-config"?: string | undefined;
   "semantic-suggestions"?: string | undefined;
   "semantic-threshold"?: string | undefined;
+  policy?: string | undefined;
+  "execution-strategy"?: string | undefined;
+  "pass-strategy"?: string | undefined;
+  "execution-denominator"?: string | undefined;
+  "pass-denominator"?: string | undefined;
   exclude?: string[] | undefined;
   "include-noise"?: boolean | undefined;
   "covered-threshold"?: string | undefined;
@@ -486,6 +506,8 @@ interface CoverageInputs {
   aliasConfigPath?: string;
   semanticSuggestionsPath?: string;
   semanticThreshold?: number;
+  policyPath?: string;
+  policyOverrides: Partial<CoveragePolicy>;
   exclude: string[];
   includeNoise: boolean;
   thresholds: {
@@ -509,6 +531,11 @@ async function coverageCommand(args: string[]): Promise<void> {
       "alias-config": { type: "string" },
       "semantic-suggestions": { type: "string" },
       "semantic-threshold": { type: "string" },
+      policy: { type: "string" },
+      "execution-strategy": { type: "string" },
+      "pass-strategy": { type: "string" },
+      "execution-denominator": { type: "string" },
+      "pass-denominator": { type: "string" },
       exclude: { type: "string", multiple: true },
       "include-noise": { type: "boolean" },
       "covered-threshold": { type: "string" },
@@ -564,6 +591,11 @@ async function supplementCommand(args: string[]): Promise<void> {
       "alias-config": { type: "string" },
       "semantic-suggestions": { type: "string" },
       "semantic-threshold": { type: "string" },
+      policy: { type: "string" },
+      "execution-strategy": { type: "string" },
+      "pass-strategy": { type: "string" },
+      "execution-denominator": { type: "string" },
+      "pass-denominator": { type: "string" },
       exclude: { type: "string", multiple: true },
       "include-noise": { type: "boolean" },
       "covered-threshold": { type: "string" },
@@ -702,6 +734,14 @@ async function loadCoverageContext(
   if (inputs.semanticThreshold !== undefined) {
     options.semanticThreshold = inputs.semanticThreshold;
   }
+  const policy: Partial<CoveragePolicy> = {};
+  if (inputs.policyPath !== undefined) {
+    const loaded = await loadCoveragePolicyFile(inputs.policyPath);
+    warnings.push(...loaded.warnings);
+    Object.assign(policy, loaded.policy);
+  }
+  Object.assign(policy, inputs.policyOverrides);
+  options.policy = policy;
   if (inputs.project !== undefined) options.project = inputs.project;
   if (inputs.env !== undefined) options.env = inputs.env;
   if (inputs.thresholds.covered !== undefined) {
@@ -736,7 +776,8 @@ function resolveCoverageInputs(values: CoverageCliValues): CoverageInputs {
     casePaths: (values.cases ?? []).map(resolvePath),
     exclude,
     includeNoise: values["include-noise"] ?? false,
-    thresholds: {}
+    thresholds: {},
+    policyOverrides: {}
   };
   if (values["feature-map"] !== undefined) {
     inputs.featureMapPath = resolvePath(values["feature-map"]);
@@ -777,9 +818,50 @@ function resolveCoverageInputs(values: CoverageCliValues): CoverageInputs {
       "requirement-threshold"
     );
   }
+  if (values.policy !== undefined) {
+    inputs.policyPath = resolvePath(values.policy);
+  }
+  if (values["execution-strategy"] !== undefined) {
+    inputs.policyOverrides.executionStrategy = parsePolicyValue<CoverageExecutionStrategy>(
+      values["execution-strategy"],
+      "execution-strategy",
+      COVERAGE_EXECUTION_STRATEGIES
+    );
+  }
+  if (values["pass-strategy"] !== undefined) {
+    inputs.policyOverrides.passStrategy = parsePolicyValue<CoveragePassStrategy>(
+      values["pass-strategy"],
+      "pass-strategy",
+      COVERAGE_PASS_STRATEGIES
+    );
+  }
+  if (values["execution-denominator"] !== undefined) {
+    inputs.policyOverrides.executionDenominator = parsePolicyValue<CoverageExecutionDenominator>(
+      values["execution-denominator"],
+      "execution-denominator",
+      COVERAGE_EXECUTION_DENOMINATORS
+    );
+  }
+  if (values["pass-denominator"] !== undefined) {
+    inputs.policyOverrides.passDenominator = parsePolicyValue<CoveragePassDenominator>(
+      values["pass-denominator"],
+      "pass-denominator",
+      COVERAGE_PASS_DENOMINATORS
+    );
+  }
   if (values.project !== undefined) inputs.project = values.project;
   if (values.env !== undefined) inputs.env = values.env;
   return inputs;
+}
+
+function parsePolicyValue<T extends string>(
+  value: string,
+  name: string,
+  allowed: readonly T[]
+): T {
+  const normalized = value.trim();
+  if ((allowed as readonly string[]).includes(normalized)) return normalized as T;
+  throw new Error(`--${name} must be one of ${allowed.join(", ")}`);
 }
 
 function parseThreshold(value: string, name: string): number {
@@ -812,16 +894,19 @@ function printCoverageSummary(report: CoverageReport, outPath: string, mdPath: s
   console.log(`Coverage markdown: ${mdPath}`);
   console.log(`Project: ${report.project || "-"} (env: ${report.env || "-"})`);
   console.log(
+    `Policy: executionStrategy=${report.policy.executionStrategy} passStrategy=${report.policy.passStrategy} executionDenominator=${report.policy.executionDenominator} passDenominator=${report.policy.passDenominator}`
+  );
+  console.log(
     `Features: considered=${summary.consideredFeatures}/${summary.totalBaselineFeatures} covered=${summary.covered} mapped=${summary.mapped} ambiguous=${summary.ambiguous} gaps=${summary.gaps} (requirementWithoutCase=${summary.requirementWithoutCase})`
   );
   console.log(
     `Mapping coverage: ${summary.mappingRate}% (strict ${summary.strictMappingRate}%)`
   );
   console.log(
-    `Execution coverage: ${summary.executionRate}% (executed=${summary.executedFeatures}, notExecuted=${summary.notExecutedFeatures})`
+    `Execution coverage: ${summary.executionRate}% (executed=${summary.executedFeatures}, notExecuted=${summary.notExecutedFeatures}, denominator=${report.policy.executionDenominator})`
   );
   console.log(
-    `Pass coverage: ${summary.passRate}% (passed=${summary.passedFeatures}, failed=${summary.failedFeatures})`
+    `Pass coverage: ${summary.passRate}% (passed=${summary.passedFeatures}, failed=${summary.failedFeatures}, denominator=${report.policy.passDenominator})`
   );
   console.log(
     `Requirements: total=${summary.requirementCount} withoutCases=${summary.requirementsWithoutCases} notObserved=${summary.requirementsNotObserved}`

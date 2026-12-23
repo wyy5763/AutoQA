@@ -40,6 +40,7 @@ This document records the first-pass migration boundary based on the accessible 
 7. ~~Report layout and artifact conventions.~~ (done: `src/reporting/html-report.ts`, `autoqa report`, `tests/html-report.test.ts`)
 8. ~~Port coverage-gap and supplemental-case generation.~~ (done: `src/coverage/`, `autoqa coverage`, `autoqa supplement`, `tests/coverage.test.ts`, `examples/p5-smoke.ts` / `smoke:p5`)
 9. ~~P5.1 coverage accuracy upgrade.~~ (done: three coverage dimensions, step/assertion matching, integrity validation, advisory semantic matching with human confirmation gate, conservative risk policy; `src/coverage/semantic.ts`, extended `tests/coverage.test.ts`)
+10. ~~P5.2 coverage engine refinement.~~ (done: multi-case aggregation, latest execution record selection by explicit time/runId, configurable coverage policy via `--policy`/strategy flags and denominators, requirement→feature→case links; extended `src/coverage/{types,engine,io,markdown}.ts`, `src/cli/index.ts`, `tests/coverage.test.ts`, `docs/coverage.md`)
 
 ## Assets not migrated yet
 

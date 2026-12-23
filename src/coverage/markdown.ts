@@ -1,8 +1,27 @@
 import { TYPE_LABELS } from "./matching.js";
-import type { CoverageReport, SupplementalCasesReport } from "./types.js";
+import type {
+  CoverageReport,
+  FeatureExecutionSummary,
+  RequirementLinkedCase,
+  SupplementalCasesReport
+} from "./types.js";
 
 function typeLabel(type: string): string {
   return TYPE_LABELS[type] ?? type;
+}
+
+function formatExecutionSummary(summary: FeatureExecutionSummary): string {
+  return `linked=${summary.linkedCases}, executed=${summary.executedCases}, passed=${summary.passedCases}, failed=${summary.failedCases}, unknown=${summary.unknownCases}, notExecuted=${summary.notExecutedCases}`;
+}
+
+function formatLinkedCases(linkedCases: RequirementLinkedCase[]): string {
+  if (linkedCases.length === 0) return "-";
+  return linkedCases
+    .map(
+      (caseItem) =>
+        `${caseItem.id}:${caseItem.executed ? caseItem.outcome ?? "unknown" : "not-executed"}`
+    )
+    .join("、");
 }
 
 export function renderCoverageGapMarkdown(report: CoverageReport): string {
@@ -29,6 +48,9 @@ export function renderCoverageGapMarkdown(report: CoverageReport): string {
   );
   lines.push(
     `- 数据完整性：${report.integrity.valid ? "通过" : `${report.integrity.issueCount} 个问题`} · 语义建议待审核：${report.semantic.reviewQueue.length}（已确认 ${report.semantic.accepted.length}）`
+  );
+  lines.push(
+    `- 覆盖率策略：executionStrategy=${report.policy.executionStrategy} · passStrategy=${report.policy.passStrategy} · executionDenominator=${report.policy.executionDenominator} · passDenominator=${report.policy.passDenominator}`
   );
   lines.push("");
 
@@ -74,11 +96,11 @@ export function renderCoverageGapMarkdown(report: CoverageReport): string {
     lines.push("无。");
     lines.push("");
   } else {
-    lines.push("| ID | 类型 | 页面 | 功能 | 状态 | 执行状态 | 原因 |");
-    lines.push("|---|---|---|---|---|---|---|");
+    lines.push("| ID | 类型 | 页面 | 功能 | 状态 | 执行状态 | 需求关联 | 原因 |");
+    lines.push("|---|---|---|---|---|---|---|---|");
     for (const feature of gaps) {
       lines.push(
-        `| ${feature.id} | ${typeLabel(feature.type)} | ${feature.route || "-"} | ${feature.label} | ${feature.status} | ${feature.executionStatus} | ${feature.reason} |`
+        `| ${feature.id} | ${typeLabel(feature.type)} | ${feature.route || "-"} | ${feature.label} | ${feature.status} | ${feature.executionStatus} | ${feature.matchedRequirementIds.join("、") || "-"} | ${feature.reason} |`
       );
     }
     lines.push("");
@@ -88,12 +110,14 @@ export function renderCoverageGapMarkdown(report: CoverageReport): string {
   if (weak.length > 0) {
     lines.push("## 弱匹配/待确认");
     lines.push("");
-    lines.push("| ID | 类型 | 页面 | 功能 | 最接近用例 | 分数 | 匹配来源 | 执行状态 |");
-    lines.push("|---|---|---|---|---|---:|---|---|");
+    lines.push(
+      "| ID | 类型 | 页面 | 功能 | 最接近用例 | 分数 | 匹配来源 | 执行状态 | 关联用例执行 | 需求关联 |"
+    );
+    lines.push("|---|---|---|---|---|---:|---|---|---|---|");
     for (const feature of weak) {
       const bestCase = feature.bestCase;
       lines.push(
-        `| ${feature.id} | ${typeLabel(feature.type)} | ${feature.route || "-"} | ${feature.label} | ${bestCase ? bestCase.id : "-"} | ${bestCase ? bestCase.score : 0} | ${bestCase ? bestCase.matchSource : "-"} | ${feature.executionStatus} |`
+        `| ${feature.id} | ${typeLabel(feature.type)} | ${feature.route || "-"} | ${feature.label} | ${bestCase ? bestCase.id : "-"} | ${bestCase ? bestCase.score : 0} | ${bestCase ? bestCase.matchSource : "-"} | ${feature.executionStatus} | ${formatExecutionSummary(feature.executionSummary)} | ${feature.matchedRequirementIds.join("、") || "-"} |`
       );
     }
     lines.push("");
@@ -105,15 +129,15 @@ export function renderCoverageGapMarkdown(report: CoverageReport): string {
   if (requirementIssues.length > 0) {
     lines.push("## 需求侧问题");
     lines.push("");
-    lines.push("| 需求 | 标题 | 有效用例数 | 缺失用例 | 问题 | 最佳页面匹配分 |");
-    lines.push("|---|---|---:|---|---|---:|");
+    lines.push("| 需求 | 标题 | 有效用例数 | 缺失用例 | 问题 | 最佳页面匹配分 | 关联用例 |");
+    lines.push("|---|---|---:|---|---|---:|---|");
     for (const requirement of requirementIssues) {
       const issues: string[] = [];
       if (requirement.withoutCases) issues.push("无用例");
       if (requirement.notObserved) issues.push("页面基线未观测");
       if (requirement.missingCaseIds.length > 0) issues.push("孤立用例关联");
       lines.push(
-        `| ${requirement.id} | ${requirement.title} | ${requirement.caseCount} | ${requirement.missingCaseIds.join("、") || "-"} | ${issues.join("、")} | ${requirement.bestPageFeatureScore} |`
+        `| ${requirement.id} | ${requirement.title} | ${requirement.caseCount} | ${requirement.missingCaseIds.join("、") || "-"} | ${issues.join("、")} | ${requirement.bestPageFeatureScore} | ${formatLinkedCases(requirement.linkedCases)} |`
       );
     }
     lines.push("");

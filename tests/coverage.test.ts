@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  DEFAULT_COVERAGE_POLICY,
   analyzeCoverageGap,
   assessRisk,
   generateSupplementalCases,
@@ -13,6 +14,7 @@ import {
   loadAliasConfigFile,
   loadCasesFromPaths,
   loadCoverageGapFile,
+  loadCoveragePolicyFile,
   loadFeatureMapFile,
   loadRequirementsFile,
   loadSemanticSuggestionsFile,
@@ -24,9 +26,10 @@ import {
   renderCoverageGapMarkdown,
   renderSemanticMatchingPrompt,
   renderSupplementalCasesMarkdown,
+  resolveCoveragePolicy,
   similarity
 } from "../src/coverage/index.js";
-import type { CoverageCase, FeatureMapInput } from "../src/coverage/index.js";
+import type { CoverageCase, CoveragePolicy, FeatureMapInput } from "../src/coverage/index.js";
 
 const PROJECT_ROOT = path.resolve(fileURLToPath(new URL("../../", import.meta.url)));
 const CLI_PATH = path.join(PROJECT_ROOT, "dist", "src", "cli", "index.js");
@@ -1117,6 +1120,568 @@ test("CLI applies semantic suggestions only after explicit confirmation", async 
     assert.equal(confirmed.gaps.length, 0);
     assert.equal(confirmed.semantic.accepted[0]?.caseId, "TC-001");
     assert.equal(confirmed.semantic.accepted[0]?.source, "semantic");
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
+  }
+});
+
+test("multi-case aggregation follows configurable execution and pass strategies", () => {
+  const featureMap: FeatureMapInput = {
+    features: [{ id: "PF-001", label: "用户查询", type: "menu", route: "/users" }]
+  };
+  const cases: CoverageCase[] = [
+    { id: "TC-001", title: "用户查询正常场景" },
+    { id: "TC-002", title: "用户查询条件筛选", lastResult: "PASS", lastExecuted: "2026-12-02" },
+    { id: "TC-003", title: "用户查询异常参数", lastResult: "PASS", lastExecuted: "2026-12-03" }
+  ];
+  const run = (policy: Partial<CoveragePolicy> = {}) =>
+    analyzeCoverageGap({ featureMap, cases, options: { policy } });
+  const featureOf = (report: ReturnType<typeof analyzeCoverageGap>) =>
+    report.features.find((item) => item.id === "PF-001");
+
+  const strictDefault = run();
+  const strictFeature = featureOf(strictDefault);
+  assert.deepEqual(strictDefault.policy, DEFAULT_COVERAGE_POLICY);
+  assert.equal(strictFeature?.status, "COVERED");
+  assert.deepEqual(strictFeature?.matchedCaseIds, ["TC-001", "TC-002", "TC-003"]);
+  assert.deepEqual(strictFeature?.executionSummary, {
+    linkedCases: 3,
+    executedCases: 2,
+    passedCases: 2,
+    failedCases: 0,
+    unknownCases: 0,
+    notExecutedCases: 1,
+    executionStrategy: "any",
+    passStrategy: "all"
+  });
+  assert.equal(strictFeature?.executed, true);
+  assert.equal(strictFeature?.passed, false);
+  assert.equal(strictFeature?.executionStatus, "partial");
+  assert.equal(strictFeature?.executionResult, "PASS");
+  assert.equal(strictFeature?.executionAt, "2026-12-03");
+
+  const requireAllExecution = featureOf(run({ executionStrategy: "all" }));
+  assert.equal(requireAllExecution?.executed, false);
+  assert.equal(requireAllExecution?.executionStatus, "partial");
+  assert.equal(requireAllExecution?.executionSummary.executionStrategy, "all");
+
+  const requireMajority = featureOf(run({ executionStrategy: "majority" }));
+  assert.equal(requireMajority?.executed, true);
+
+  const requirePrimary = featureOf(run({ executionStrategy: "primary" }));
+  assert.equal(requirePrimary?.executed, false, "primary case TC-001 has no execution");
+
+  for (const strategy of ["any", "all-executed", "majority"] as const) {
+    const report = run({ passStrategy: strategy });
+    assert.equal(featureOf(report)?.executed, true, strategy);
+    assert.equal(featureOf(report)?.passed, true, strategy);
+    assert.equal(featureOf(report)?.executionStatus, "passed", strategy);
+    assert.equal(featureOf(report)?.executionSummary.passStrategy, strategy);
+  }
+  const primaryPass = featureOf(run({ passStrategy: "primary" }));
+  assert.equal(primaryPass?.executed, true);
+  assert.equal(primaryPass?.passed, false);
+  assert.equal(primaryPass?.executionStatus, "partial");
+
+  const allExecuted = analyzeCoverageGap({
+    featureMap,
+    cases: cases.map((caseItem) =>
+      caseItem.lastResult ? caseItem : { ...caseItem, lastResult: "PASS" }
+    )
+  });
+  assert.equal(featureOf(allExecuted)?.passed, true);
+  assert.equal(featureOf(allExecuted)?.executionStatus, "passed");
+  assert.equal(featureOf(allExecuted)?.executionSummary.executedCases, 3);
+
+  const mixedCases: CoverageCase[] = [
+    { id: "TC-001", title: "用户查询正常场景", lastResult: "PASS" },
+    { id: "TC-002", title: "用户查询条件筛选", lastResult: "FAIL" },
+    { id: "TC-003", title: "用户查询异常参数" }
+  ];
+  const mixedDefault = analyzeCoverageGap({ featureMap, cases: mixedCases });
+  assert.equal(mixedDefault.features[0]?.executed, true);
+  assert.equal(mixedDefault.features[0]?.passed, false);
+  assert.equal(mixedDefault.features[0]?.executionStatus, "failed");
+  assert.equal(mixedDefault.features[0]?.executionSummary.failedCases, 1);
+  const mixedAny = analyzeCoverageGap({
+    featureMap,
+    cases: mixedCases,
+    options: { policy: { passStrategy: "any" } }
+  });
+  assert.equal(mixedAny.features[0]?.passed, true);
+  assert.equal(mixedAny.features[0]?.executionStatus, "passed");
+});
+
+test("coverage policy denominators control executionRate and passRate", () => {
+  const baseInput = {
+    featureMap: {
+      features: [
+        { id: "PF-001", label: "用户管理", type: "menu", route: "/users" },
+        { id: "PF-002", label: "订单查询", type: "button", route: "/orders" },
+        { id: "PF-003", label: "系统设置", type: "button", route: "/settings" }
+      ]
+    },
+    cases: [
+      { id: "TC-001", title: "用户管理列表查询", lastResult: "PASS" },
+      { id: "TC-002", title: "系统设置页面查看" }
+    ]
+  } satisfies Parameters<typeof analyzeCoverageGap>[0];
+
+  assert.deepEqual(resolveCoveragePolicy(), DEFAULT_COVERAGE_POLICY);
+  assert.deepEqual(resolveCoveragePolicy({ passStrategy: "any" }), {
+    ...DEFAULT_COVERAGE_POLICY,
+    passStrategy: "any"
+  });
+  assert.throws(
+    () => resolveCoveragePolicy({ passDenominator: "bogus" as CoveragePolicy["passDenominator"] }),
+    /passDenominator must be one of considered, mapped, executed/
+  );
+
+  const base = analyzeCoverageGap(baseInput);
+  assert.deepEqual(base.policy, DEFAULT_COVERAGE_POLICY);
+  assert.equal(base.summary.consideredFeatures, 3);
+  assert.equal(base.summary.covered, 2);
+  assert.equal(base.summary.executedFeatures, 1);
+  assert.equal(base.summary.notExecutedFeatures, 1);
+  assert.equal(base.summary.passedFeatures, 1);
+  assert.equal(base.summary.executionRate, 33.3);
+  assert.equal(base.summary.passRate, 33.3);
+
+  const mappedDenominator = analyzeCoverageGap({
+    ...baseInput,
+    options: { policy: { executionDenominator: "mapped", passDenominator: "mapped" } }
+  });
+  assert.equal(mappedDenominator.summary.executionRate, 50);
+  assert.equal(mappedDenominator.summary.passRate, 50);
+
+  const executedDenominator = analyzeCoverageGap({
+    ...baseInput,
+    options: { policy: { passDenominator: "executed" } }
+  });
+  assert.equal(executedDenominator.summary.passRate, 100);
+  assert.equal(executedDenominator.summary.executionRate, 33.3);
+});
+
+test("latest execution record prefers explicit time and execution id over legacy lastResult", () => {
+  const featureMap: FeatureMapInput = {
+    features: [{ id: "PF-001", label: "用户管理", type: "menu", route: "/users" }]
+  };
+
+  const timed = analyzeCoverageGap({
+    featureMap,
+    cases: [
+      {
+        id: "TC-001",
+        title: "用户管理列表查询",
+        lastResult: "PASS",
+        lastExecuted: "2026-11-20",
+        executions: [
+          { round: "第1轮", date: "2026-12-01", result: "PASS", runId: "run-20261201-001" },
+          {
+            round: "第2轮",
+            executedAt: "2026-12-03T10:00:00Z",
+            result: "FAIL",
+            runId: "run-20261203-001"
+          }
+        ]
+      }
+    ]
+  });
+  assert.equal(timed.features[0]?.bestCase?.lastResult, "FAIL");
+  assert.equal(timed.features[0]?.bestCase?.outcome, "failed");
+  assert.equal(timed.features[0]?.bestCase?.executedAt, "2026-12-03T10:00:00Z");
+  assert.equal(timed.features[0]?.bestCase?.runId, "run-20261203-001");
+  assert.equal(timed.features[0]?.executionResult, "FAIL");
+  assert.equal(timed.features[0]?.executionAt, "2026-12-03T10:00:00Z");
+  assert.equal(timed.features[0]?.executionStatus, "failed");
+
+  const legacyNewer = analyzeCoverageGap({
+    featureMap,
+    cases: [
+      {
+        id: "TC-001",
+        title: "用户管理列表查询",
+        lastResult: "PASS",
+        executions: [{ executedAt: "2026-12-23T00:00:00Z", result: "FAIL" }]
+      }
+    ]
+  });
+  assert.equal(legacyNewer.features[0]?.executionResult, "FAIL");
+  assert.equal(legacyNewer.features[0]?.executionStatus, "failed");
+  assert.equal(legacyNewer.features[0]?.executed, true);
+
+  const tie = analyzeCoverageGap({
+    featureMap,
+    cases: [
+      {
+        id: "TC-001",
+        title: "用户管理列表查询",
+        executions: [
+          { executedAt: "2026-12-03T10:00:00Z", result: "PASS", runId: "run-2" },
+          { executedAt: "2026-12-03T10:00:00Z", result: "FAIL", runId: "run-10" },
+          { executedAt: "2026-12-03T10:00:00Z", result: "PASS", runId: "run-9" }
+        ]
+      }
+    ]
+  });
+  assert.equal(tie.features[0]?.bestCase?.runId, "run-10");
+  assert.equal(tie.features[0]?.executionResult, "FAIL");
+
+  const runIdOnly = analyzeCoverageGap({
+    featureMap,
+    cases: [
+      {
+        id: "TC-001",
+        title: "用户管理列表查询",
+        lastResult: "PASS",
+        executions: [
+          { result: "PASS", runId: "run-2" },
+          { result: "FAIL", runId: "run-10" }
+        ]
+      }
+    ]
+  });
+  assert.equal(runIdOnly.features[0]?.bestCase?.runId, "run-10");
+  assert.equal(runIdOnly.features[0]?.executionResult, "FAIL");
+
+  const legacyOnly = analyzeCoverageGap({
+    featureMap,
+    cases: [
+      {
+        id: "TC-001",
+        title: "用户管理列表查询",
+        lastResult: "PASS",
+        lastExecuted: "2026-12-20"
+      }
+    ]
+  });
+  assert.equal(legacyOnly.features[0]?.bestCase?.executedAt, "2026-12-20");
+  assert.equal(legacyOnly.features[0]?.bestCase?.runId, null);
+  assert.equal(legacyOnly.features[0]?.executionStatus, "passed");
+
+  const fallback = analyzeCoverageGap({
+    featureMap,
+    cases: [
+      {
+        id: "TC-001",
+        title: "用户管理列表查询",
+        lastResult: "PASS",
+        executions: [{ executedAt: "2026-12-23T00:00:00Z", note: "仅记录备注" }]
+      }
+    ]
+  });
+  assert.equal(fallback.features[0]?.executionResult, "PASS");
+  assert.equal(fallback.features[0]?.executionAt, "2026-12-23T00:00:00Z");
+  assert.equal(fallback.features[0]?.executionStatus, "passed");
+
+  const parsed = parseCoverageCase({
+    id: "TC-X",
+    title: "解析用例",
+    lastExecuted: "2026-12-20",
+    lastResult: "PASS",
+    executions: [
+      {
+        round: "r1",
+        executedAt: "2026-12-03T10:00:00Z",
+        runId: "run-1",
+        result: "PASS",
+        unknown: 1
+      }
+    ]
+  });
+  assert.equal(parsed?.lastExecuted, "2026-12-20");
+  assert.deepEqual(parsed?.executions, [
+    {
+      round: "r1",
+      executedAt: "2026-12-03T10:00:00Z",
+      runId: "run-1",
+      result: "PASS"
+    }
+  ]);
+});
+
+test("requirement-feature-case links expose matchedRequirementIds and linkedCases", () => {
+  const input = {
+    featureMap: {
+      features: [{ id: "PF-001", label: "用户管理", type: "menu", route: "/users" }]
+    },
+    requirements: [
+      { id: "R1", title: "账号权限管理", cases: ["TC-001", "TC-404"] },
+      { id: "R2", title: "用户管理", cases: ["TC-002"] },
+      { id: "R3", title: "数据导出", cases: [] }
+    ],
+    cases: [
+      {
+        id: "TC-001",
+        title: "用户管理列表查询",
+        req: "R1",
+        lastResult: "PASS",
+        lastExecuted: "2026-12-02"
+      },
+      { id: "TC-002", title: "用户管理导出", req: "R2" }
+    ]
+  } satisfies Parameters<typeof analyzeCoverageGap>[0];
+  const report = analyzeCoverageGap(input);
+  const feature = report.features.find((item) => item.id === "PF-001");
+  assert.equal(feature?.status, "COVERED");
+  assert.deepEqual(feature?.matchedCaseIds, ["TC-001", "TC-002"]);
+  assert.ok(feature?.matchedRequirementIds.includes("R1"));
+  assert.ok(feature?.matchedRequirementIds.includes("R2"));
+  assert.ok(!feature?.matchedRequirementIds.includes("R3"));
+
+  const r1 = report.requirements.find((item) => item.id === "R1");
+  assert.equal(r1?.caseCount, 1);
+  assert.deepEqual(r1?.missingCaseIds, ["TC-404"]);
+  assert.equal(r1?.observedInBaseline, true);
+  assert.equal(r1?.notObserved, false);
+  assert.deepEqual(r1?.linkedCases, [
+    {
+      id: "TC-001",
+      title: "用户管理列表查询",
+      executed: true,
+      outcome: "passed",
+      passed: true,
+      lastResult: "PASS",
+      executedAt: "2026-12-02"
+    }
+  ]);
+  assert.ok(r1?.matchedFeatures.some((item) => item.id === "PF-001"));
+
+  const r2 = report.requirements.find((item) => item.id === "R2");
+  assert.equal(r2?.linkedCases[0]?.id, "TC-002");
+  assert.equal(r2?.linkedCases[0]?.executed, false);
+  assert.equal(r2?.linkedCases[0]?.outcome, null);
+  assert.equal(r2?.linkedCases[0]?.passed, false);
+  assert.equal(r2?.linkedCases[0]?.lastResult, null);
+  assert.equal(r2?.linkedCases[0]?.executedAt, null);
+
+  const r3 = report.requirements.find((item) => item.id === "R3");
+  assert.equal(r3?.linkedCases.length, 0);
+  assert.equal(r3?.withoutCases, true);
+
+  const md = renderCoverageGapMarkdown(report);
+  assert.match(md, /覆盖率策略：executionStrategy=any/);
+  assert.match(md, /TC-001:passed/);
+
+  const mappedReport = analyzeCoverageGap({ ...input, options: { coveredThreshold: 1.1 } });
+  assert.equal(mappedReport.features.find((item) => item.id === "PF-001")?.status, "MAPPED");
+  const mappedMd = renderCoverageGapMarkdown(mappedReport);
+  assert.match(mappedMd, /linked=2, executed=1, passed=1, failed=0, unknown=0, notExecuted=1/);
+  assert.match(mappedMd, /需求关联/);
+});
+
+test("CLI loads coverage policy files and allows flag overrides", async () => {
+  const workDir = await mkdtemp(path.join(os.tmpdir(), "autoqa-cli-policy-"));
+  try {
+    const featureMapPath = path.join(workDir, "feature-map.json");
+    const matrixPath = path.join(workDir, "matrix.json");
+    await writeFile(
+      featureMapPath,
+      JSON.stringify({
+        project: "policy-demo",
+        features: [
+          { id: "PF-001", label: "用户管理", type: "menu", route: "/users" },
+          { id: "PF-002", label: "系统设置", type: "button", route: "/settings" }
+        ]
+      }),
+      "utf8"
+    );
+    await writeFile(
+      matrixPath,
+      JSON.stringify({
+        project: "policy-demo",
+        requirements: [{ id: "R1", title: "用户管理", cases: ["TC-001", "TC-002"] }],
+        cases: [
+          { id: "TC-001", title: "用户管理列表查询", req: "R1", lastResult: "PASS" },
+          { id: "TC-002", title: "用户管理详情查看", req: "R1" }
+        ]
+      }),
+      "utf8"
+    );
+
+    const policyPath = path.join(workDir, "coverage-policy.json");
+    await writeFile(
+      policyPath,
+      JSON.stringify({
+        policy: {
+          executionStrategy: "all",
+          passStrategy: "all-executed",
+          executionDenominator: "mapped",
+          passDenominator: "executed"
+        },
+        extraKey: 1
+      }),
+      "utf8"
+    );
+    const loaded = await loadCoveragePolicyFile(policyPath);
+    assert.deepEqual(loaded.policy, {
+      executionStrategy: "all",
+      passStrategy: "all-executed",
+      executionDenominator: "mapped",
+      passDenominator: "executed"
+    });
+    assert.ok(loaded.warnings.some((item) => item.includes("unknown coverage policy key")));
+
+    const badPolicyPath = path.join(workDir, "bad-policy.json");
+    await writeFile(
+      badPolicyPath,
+      JSON.stringify({ policy: { passStrategy: "sometimes" } }),
+      "utf8"
+    );
+    await assert.rejects(
+      () => loadCoveragePolicyFile(badPolicyPath),
+      /passStrategy must be one of/
+    );
+
+    const policyRun = await runCli(
+      [
+        "coverage",
+        "--feature-map",
+        featureMapPath,
+        "--requirements",
+        matrixPath,
+        "--policy",
+        policyPath,
+        "--out",
+        path.join(workDir, "out", "policy.json"),
+        "--json"
+      ],
+      baseEnv()
+    );
+    assert.equal(policyRun.code, 0, policyRun.stderr);
+    assert.match(policyRun.stderr, /unknown coverage policy key/);
+    const policyReport = JSON.parse(policyRun.stdout) as {
+      policy: CoveragePolicy;
+      summary: {
+        consideredFeatures: number;
+        covered: number;
+        executedFeatures: number;
+        passedFeatures: number;
+        executionRate: number;
+        passRate: number;
+      };
+      features: Array<{
+        id: string;
+        status: string;
+        executed: boolean;
+        passed: boolean;
+        executionStatus: string;
+        matchedRequirementIds: string[];
+        executionSummary: { linkedCases: number; executedCases: number };
+      }>;
+    };
+    assert.deepEqual(policyReport.policy, {
+      executionStrategy: "all",
+      passStrategy: "all-executed",
+      executionDenominator: "mapped",
+      passDenominator: "executed"
+    });
+    assert.equal(policyReport.summary.consideredFeatures, 2);
+    assert.equal(policyReport.summary.covered, 1);
+    assert.equal(policyReport.summary.executedFeatures, 0);
+    assert.equal(policyReport.summary.passedFeatures, 0);
+    assert.equal(policyReport.summary.executionRate, 0);
+    assert.equal(policyReport.summary.passRate, 0);
+    const policyFeature = policyReport.features.find((item) => item.id === "PF-001");
+    assert.equal(policyFeature?.executed, false);
+    assert.equal(policyFeature?.executionStatus, "partial");
+    assert.equal(policyFeature?.executionSummary.linkedCases, 2);
+    assert.equal(policyFeature?.executionSummary.executedCases, 1);
+    assert.ok(policyFeature?.matchedRequirementIds.includes("R1"));
+
+    const overrideRun = await runCli(
+      [
+        "coverage",
+        "--feature-map",
+        featureMapPath,
+        "--requirements",
+        matrixPath,
+        "--policy",
+        policyPath,
+        "--execution-strategy",
+        "any",
+        "--pass-strategy",
+        "any",
+        "--execution-denominator",
+        "considered",
+        "--pass-denominator",
+        "mapped",
+        "--out",
+        path.join(workDir, "out", "override.json"),
+        "--json"
+      ],
+      baseEnv()
+    );
+    assert.equal(overrideRun.code, 0, overrideRun.stderr);
+    const overrideReport = JSON.parse(overrideRun.stdout) as {
+      policy: CoveragePolicy;
+      summary: {
+        executedFeatures: number;
+        passedFeatures: number;
+        executionRate: number;
+        passRate: number;
+      };
+    };
+    assert.deepEqual(overrideReport.policy, {
+      executionStrategy: "any",
+      passStrategy: "any",
+      executionDenominator: "considered",
+      passDenominator: "mapped"
+    });
+    assert.equal(overrideReport.summary.executedFeatures, 1);
+    assert.equal(overrideReport.summary.passedFeatures, 1);
+    assert.equal(overrideReport.summary.executionRate, 50);
+    assert.equal(overrideReport.summary.passRate, 100);
+
+    const defaultRun = await runCli(
+      [
+        "coverage",
+        "--feature-map",
+        featureMapPath,
+        "--requirements",
+        matrixPath,
+        "--out",
+        path.join(workDir, "out", "default.json"),
+        "--json"
+      ],
+      baseEnv()
+    );
+    assert.equal(defaultRun.code, 0, defaultRun.stderr);
+    const defaultReport = JSON.parse(defaultRun.stdout) as { policy: CoveragePolicy };
+    assert.deepEqual(defaultReport.policy, DEFAULT_COVERAGE_POLICY);
+
+    const invalidFlag = await runCli(
+      [
+        "coverage",
+        "--feature-map",
+        featureMapPath,
+        "--requirements",
+        matrixPath,
+        "--execution-strategy",
+        "bogus"
+      ],
+      baseEnv()
+    );
+    assert.equal(invalidFlag.code, 1);
+    assert.match(
+      invalidFlag.stderr,
+      /--execution-strategy must be one of any, all, majority, primary/
+    );
+
+    const invalidFile = await runCli(
+      [
+        "coverage",
+        "--feature-map",
+        featureMapPath,
+        "--requirements",
+        matrixPath,
+        "--policy",
+        badPolicyPath
+      ],
+      baseEnv()
+    );
+    assert.equal(invalidFile.code, 1);
+    assert.match(invalidFile.stderr, /passStrategy must be one of/);
   } finally {
     await rm(workDir, { recursive: true, force: true });
   }

@@ -1,14 +1,30 @@
 import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
+import {
+  COVERAGE_EXECUTION_DENOMINATORS,
+  COVERAGE_EXECUTION_STRATEGIES,
+  COVERAGE_PASS_DENOMINATORS,
+  COVERAGE_PASS_STRATEGIES
+} from "./engine.js";
 import { normalizeSemanticSuggestion } from "./semantic.js";
 import type {
   CoverageCase,
   CoverageExecution,
+  CoverageExecutionDenominator,
+  CoverageExecutionStrategy,
+  CoveragePassDenominator,
+  CoveragePassStrategy,
+  CoveragePolicy,
   CoverageReport,
   CoverageRequirement,
   FeatureMapInput,
   SemanticMatchSuggestion
 } from "./types.js";
+
+export interface LoadedCoveragePolicy {
+  policy: Partial<CoveragePolicy>;
+  warnings: string[];
+}
 
 export interface LoadedSemanticSuggestions {
   suggestions: SemanticMatchSuggestion[];
@@ -90,13 +106,14 @@ export function parseCoverageCase(value: unknown): CoverageCase | null {
     for (const entry of value.executions) {
       if (!isRecord(entry)) continue;
       const execution: CoverageExecution = {};
-      for (const key of ["round", "date", "result", "note"] as const) {
+      for (const key of ["round", "date", "executedAt", "runId", "result", "note"] as const) {
         if (typeof entry[key] === "string") execution[key] = entry[key] as string;
       }
       if (Object.keys(execution).length > 0) executions.push(execution);
     }
     if (executions.length > 0) item.executions = executions;
   }
+  if (typeof value.lastExecuted === "string") item.lastExecuted = value.lastExecuted;
   if (typeof value.lastResult === "string") item.lastResult = value.lastResult;
   else if (value.lastResult === null) item.lastResult = null;
   const stepTexts = parseTextList(value.stepTexts) ?? extractTextEntries(value.steps);
@@ -385,4 +402,102 @@ export async function loadSemanticSuggestionsFile(
     else warnings.push(`${filePath}: skipped invalid semantic suggestion at index ${index}`);
   });
   return { suggestions, warnings };
+}
+
+const POLICY_KEYS = new Set([
+  "executionStrategy",
+  "passStrategy",
+  "executionDenominator",
+  "passDenominator"
+]);
+
+/**
+ * Loads coverage policy configuration from:
+ * - `{ executionStrategy, passStrategy, executionDenominator, passDenominator }`
+ * - `{ policy: { executionStrategy, ... } }`
+ * Invalid enum values throw; unknown keys are ignored with warnings.
+ */
+export async function loadCoveragePolicyFile(
+  filePath: string
+): Promise<LoadedCoveragePolicy> {
+  const resolved = path.resolve(filePath);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFile(resolved, "utf8"));
+  } catch (cause) {
+    throw new Error(
+      `Failed to read coverage policy ${filePath}: ${cause instanceof Error ? cause.message : String(cause)}`
+    );
+  }
+  if (!isRecord(raw)) {
+    throw new Error(`Coverage policy ${filePath} must be a JSON object`);
+  }
+  const source = isRecord(raw.policy) ? raw.policy : raw;
+  const policy: Partial<CoveragePolicy> = {};
+  const warnings: string[] = [];
+  if ("executionStrategy" in source) {
+    const value = source.executionStrategy;
+    if (
+      typeof value !== "string" ||
+      !(COVERAGE_EXECUTION_STRATEGIES as readonly string[]).includes(value)
+    ) {
+      throw new Error(
+        `Coverage policy ${filePath}: executionStrategy must be one of ${COVERAGE_EXECUTION_STRATEGIES.join(", ")}`
+      );
+    }
+    policy.executionStrategy = value as CoverageExecutionStrategy;
+  }
+  if ("passStrategy" in source) {
+    const value = source.passStrategy;
+    if (
+      typeof value !== "string" ||
+      !(COVERAGE_PASS_STRATEGIES as readonly string[]).includes(value)
+    ) {
+      throw new Error(
+        `Coverage policy ${filePath}: passStrategy must be one of ${COVERAGE_PASS_STRATEGIES.join(", ")}`
+      );
+    }
+    policy.passStrategy = value as CoveragePassStrategy;
+  }
+  if ("executionDenominator" in source) {
+    const value = source.executionDenominator;
+    if (
+      typeof value !== "string" ||
+      !(COVERAGE_EXECUTION_DENOMINATORS as readonly string[]).includes(value)
+    ) {
+      throw new Error(
+        `Coverage policy ${filePath}: executionDenominator must be one of ${COVERAGE_EXECUTION_DENOMINATORS.join(", ")}`
+      );
+    }
+    policy.executionDenominator = value as CoverageExecutionDenominator;
+  }
+  if ("passDenominator" in source) {
+    const value = source.passDenominator;
+    if (
+      typeof value !== "string" ||
+      !(COVERAGE_PASS_DENOMINATORS as readonly string[]).includes(value)
+    ) {
+      throw new Error(
+        `Coverage policy ${filePath}: passDenominator must be one of ${COVERAGE_PASS_DENOMINATORS.join(", ")}`
+      );
+    }
+    policy.passDenominator = value as CoveragePassDenominator;
+  }
+  const unknownKeys = new Set<string>();
+  if (isRecord(raw.policy)) {
+    for (const key of Object.keys(raw)) {
+      if (key !== "policy") unknownKeys.add(key);
+    }
+    for (const key of Object.keys(raw.policy)) {
+      if (!POLICY_KEYS.has(key)) unknownKeys.add(key);
+    }
+  } else {
+    for (const key of Object.keys(raw)) {
+      if (!POLICY_KEYS.has(key)) unknownKeys.add(key);
+    }
+  }
+  for (const key of unknownKeys) {
+    warnings.push(`${filePath}: unknown coverage policy key "${key}" ignored`);
+  }
+  return { policy, warnings };
 }
