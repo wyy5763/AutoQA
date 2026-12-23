@@ -10,7 +10,10 @@ import { fileURLToPath } from "node:url";
 import type {
   EgoPageAdapter,
   EgoRuntimeAdapter,
-  EgoTaskSpaceAdapter
+  EgoScrollOptions,
+  EgoSelectValue,
+  EgoTaskSpaceAdapter,
+  EgoWaitState
 } from "./contracts.js";
 import { inspectEgoRuntime } from "./runtime-info.js";
 import { normalizeTarget, parseCountTarget } from "./targets.js";
@@ -355,6 +358,26 @@ export class EgoLiveTaskSpace implements EgoTaskSpaceAdapter {
     return page;
   }
 
+  async newPage(): Promise<EgoPageAdapter> {
+    if (this.finished) {
+      throw new Error(`TaskSpace "${this.name}" is already finished`);
+    }
+    const created = await this.runtime.request<{ label?: unknown }>(
+      "task.newPage",
+      { space: this.name },
+      20_000
+    );
+    const label = typeof created?.label === "string" && created.label ? created.label : undefined;
+    if (!label) {
+      throw new Error("Ego task.newPage did not return a page label");
+    }
+    const existing = this.pages.get(label);
+    if (existing) return existing;
+    const page = new EgoLivePage(this.runtime, this.name, label);
+    this.pages.set(label, page);
+    return page;
+  }
+
   async finish(options: { keep?: "all" | string[] } = {}): Promise<void> {
     if (this.finished) return;
     await this.runtime.request<void>(
@@ -437,6 +460,71 @@ export class EgoLivePage implements EgoPageAdapter {
     if (options?.timeoutMs !== undefined) params.timeoutMs = options.timeoutMs;
     const timeout = (options?.timeoutMs ?? 3_000) + 10_000;
     await this.runtime.request<void>("page.fill", params, timeout);
+  }
+
+  async select(
+    target: string,
+    value: EgoSelectValue,
+    options?: { timeoutMs?: number }
+  ): Promise<void> {
+    this.assertOpen();
+    const params = this.params({ target: normalizeTarget(target), value });
+    if (options?.timeoutMs !== undefined) params.timeoutMs = options.timeoutMs;
+    const timeout = (options?.timeoutMs ?? 3_000) + 10_000;
+    await this.runtime.request<unknown>("page.selectOption", params, timeout);
+  }
+
+  async setInputFiles(target: string, paths: string[]): Promise<void> {
+    this.assertOpen();
+    if (!Array.isArray(paths) || paths.length === 0) {
+      throw new Error("setInputFiles requires at least one file path");
+    }
+    await this.runtime.request<void>(
+      "page.setInputFiles",
+      this.params({ target: normalizeTarget(target), paths }),
+      30_000
+    );
+  }
+
+  async isChecked(target: string): Promise<boolean> {
+    this.assertOpen();
+    return this.runtime.request<boolean>(
+      "page.isChecked",
+      this.params({ target: normalizeTarget(target) }),
+      10_000
+    );
+  }
+
+  async waitForSelector(
+    target: string,
+    options?: { state?: EgoWaitState; timeoutMs?: number }
+  ): Promise<void> {
+    this.assertOpen();
+    const params = this.params({ target: normalizeTarget(target) });
+    if (options?.state !== undefined) params.state = options.state;
+    if (options?.timeoutMs !== undefined) params.timeoutMs = options.timeoutMs;
+    const timeout = (options?.timeoutMs ?? 10_000) + 10_000;
+    await this.runtime.request<void>("page.waitForSelector", params, timeout);
+  }
+
+  async scroll(options?: EgoScrollOptions): Promise<void> {
+    this.assertOpen();
+    const params = this.params();
+    if (options?.direction !== undefined) params.direction = options.direction;
+    if (options?.amount !== undefined) params.amount = options.amount;
+    await this.runtime.request<void>("page.scroll", params, 10_000);
+  }
+
+  async acceptDialog(promptText?: string): Promise<boolean> {
+    this.assertOpen();
+    const params = this.params();
+    if (promptText !== undefined) params.promptText = promptText;
+    return this.runtime.request<boolean>("page.acceptDialog", params, 10_000);
+  }
+
+  async dismissDialog(): Promise<boolean> {
+    this.assertOpen();
+    return this.runtime.request<boolean>("page.dismissDialog", this.params(), 10_000);
   }
 
   async isVisible(target: string): Promise<boolean> {

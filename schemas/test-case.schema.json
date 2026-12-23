@@ -1,0 +1,341 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://autoqa.local/schemas/test-case.schema.json",
+  "title": "AutoQA Test Case v0.3",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "title",
+    "project",
+    "environment",
+    "priority",
+    "risk",
+    "steps",
+    "assertions"
+  ],
+  "properties": {
+    "id": { "type": "string", "minLength": 1 },
+    "title": { "type": "string", "minLength": 1 },
+    "project": { "type": "string", "minLength": 1 },
+    "environment": { "type": "string", "minLength": 1 },
+    "priority": { "enum": ["P0", "P1", "P2", "P3"] },
+    "risk": { "enum": ["safe", "caution", "destructive"] },
+    "tags": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "preconditions": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/definitions/step" }
+    },
+    "assertions": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/definitions/assertion" }
+    }
+  },
+  "definitions": {
+    "timeoutMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 600000
+    },
+    "retry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxAttempts": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "delayMs": { "type": "integer", "minimum": 0, "maximum": 60000 }
+      }
+    },
+    "selectOption": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "value": { "type": "string" },
+        "label": { "type": "string" },
+        "index": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "stepBase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "action"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "action": {
+          "enum": [
+            "goto",
+            "click",
+            "fill",
+            "select",
+            "check",
+            "uncheck",
+            "upload",
+            "wait",
+            "waitSelector",
+            "waitUrl",
+            "scroll",
+            "acceptDialog",
+            "dismissDialog",
+            "newPage",
+            "switchPage"
+          ]
+        },
+        "target": { "type": "string", "minLength": 1 },
+        "value": {},
+        "timeoutMs": { "$ref": "#/definitions/timeoutMs" },
+        "description": { "type": "string" },
+        "state": { "enum": ["attached", "detached", "visible", "hidden"] },
+        "waitUntil": { "enum": ["commit", "domcontentloaded", "load", "networkidle"] },
+        "retry": { "$ref": "#/definitions/retry" }
+      }
+    },
+    "step": {
+      "allOf": [
+        { "$ref": "#/definitions/stepBase" },
+        {
+          "if": { "properties": { "action": { "const": "goto" } }, "required": ["action"] },
+          "then": {
+            "required": ["value"],
+            "properties": {
+              "value": { "type": "string", "minLength": 1 },
+              "target": false,
+              "state": false
+            }
+          }
+        },
+        {
+          "if": { "properties": { "action": { "const": "click" } }, "required": ["action"] },
+          "then": {
+            "required": ["target"],
+            "properties": {
+              "value": false,
+              "state": false,
+              "waitUntil": false
+            }
+          }
+        },
+        {
+          "if": { "properties": { "action": { "const": "fill" } }, "required": ["action"] },
+          "then": {
+            "required": ["target", "value"],
+            "properties": {
+              "value": { "type": "string" },
+              "state": false,
+              "waitUntil": false
+            }
+          }
+        },
+        {
+          "if": { "properties": { "action": { "const": "select" } }, "required": ["action"] },
+          "then": {
+            "required": ["target", "value"],
+            "properties": {
+              "value": {
+                "anyOf": [
+                  { "type": "string" },
+                  {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": { "type": "string" }
+                  },
+                  { "$ref": "#/definitions/selectOption" }
+                ]
+              },
+              "state": false,
+              "waitUntil": false
+            }
+          }
+        },
+        {
+          "if": { "properties": { "action": { "enum": ["check", "uncheck"] } }, "required": ["action"] },
+          "then": {
+            "required": ["target"],
+            "properties": {
+              "value": false,
+              "state": false,
+              "waitUntil": false
+            }
+          }
+        },
+        {
+          "if": { "properties": { "action": { "const": "upload" } }, "required": ["action"] },
+          "then": {
+            "required": ["target", "value"],
+            "properties": {
+              "value": {
+                "anyOf": [
+                  { "type": "string", "minLength": 1 },
+                  {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": { "type": "string", "minLength": 1 }
+                  }
+                ]
+              },
+              "state": false,
+              "waitUntil": false
+            }
+          }
+        },
+        {
+          "if": { "properties": { "action": { "const": "wait" } }, "required": ["action"] },
+          "then": {
+            "required": ["target"],
+            "properties": {
+              "value": false,
+              "state": false,
+              "waitUntil": false
+            }
+          }
+        },
+        {
+          "if": { "properties": { "action": { "const": "waitSelector" } }, "required": ["action"] },
+          "then": {
+            "required": ["target"],
+            "properties": {
+              "value": false,
+              "waitUntil": false
+            }
+          }
+        },
+        {
+          "if": { "properties": { "action": { "const": "waitUrl" } }, "required": ["action"] },
+          "then": {
+            "required": ["value"],
+            "properties": {
+              "value": { "type": "string", "minLength": 1 },
+              "target": false,
+              "state": false,
+              "waitUntil": false
+            }
+          }
+        },
+        {
+          "if": { "properties": { "action": { "const": "scroll" } }, "required": ["action"] },
+          "then": {
+            "properties": {
+              "target": false,
+              "state": false,
+              "waitUntil": false,
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "direction": { "enum": ["up", "down", "top", "bottom"] },
+                  "amount": { "type": "number", "minimum": 0, "maximum": 100000 }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "action": { "const": "acceptDialog" } }, "required": ["action"] },
+          "then": {
+            "properties": {
+              "value": { "type": "string" },
+              "target": false,
+              "state": false,
+              "waitUntil": false
+            }
+          }
+        },
+        {
+          "if": { "properties": { "action": { "enum": ["dismissDialog", "newPage"] } }, "required": ["action"] },
+          "then": {
+            "properties": {
+              "value": false,
+              "target": false,
+              "state": false,
+              "waitUntil": false
+            }
+          }
+        },
+        {
+          "if": { "properties": { "action": { "const": "switchPage" } }, "required": ["action"] },
+          "then": {
+            "required": ["value"],
+            "properties": {
+              "value": { "type": "string", "minLength": 1 },
+              "target": false,
+              "state": false,
+              "waitUntil": false
+            }
+          }
+        }
+      ]
+    },
+    "assertion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["text", "url", "visible", "not-visible", "count"] },
+        "expected": {},
+        "mode": { "enum": ["contains", "equals"] },
+        "target": { "type": "string", "minLength": 1 }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "text" } }, "required": ["type"] },
+          "then": {
+            "required": ["expected"],
+            "properties": {
+              "expected": { "type": "string" },
+              "mode": { "enum": ["contains", "equals"] }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "url" } }, "required": ["type"] },
+          "then": {
+            "required": ["expected"],
+            "properties": {
+              "expected": { "type": "string" },
+              "mode": { "enum": ["contains", "equals"] },
+              "target": false
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "visible" } }, "required": ["type"] },
+          "then": {
+            "required": ["target"],
+            "properties": {
+              "expected": false,
+              "mode": false
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "not-visible" } }, "required": ["type"] },
+          "then": {
+            "required": ["target"],
+            "properties": {
+              "expected": false,
+              "mode": false
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "count" } }, "required": ["type"] },
+          "then": {
+            "required": ["target", "expected"],
+            "properties": {
+              "expected": { "type": "integer", "minimum": 0 },
+              "mode": false
+            }
+          }
+        }
+      ]
+    }
+  }
+}

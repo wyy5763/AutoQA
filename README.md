@@ -2,7 +2,7 @@
 
 AI-driven Web testing agent built around **Ego as the primary browser execution engine**.
 
-> Status: P1 (live Ego integration) and P2 (Intelligent Explorer) are working. AutoQA can drive a real Ego browser, fill forms, click, read semantic snapshots, capture evidence, decide pass/fail with its deterministic assertion engine, and explore a multi-page site into a persisted feature map.
+> Status: P1 (live Ego integration), P2 (Intelligent Explorer) and P3 (execution engine + safety foundations) are working. AutoQA can validate strict Test DSL v0.3 cases, apply risk policy and secret redaction, drive a real Ego browser through expanded actions, read semantic snapshots, capture evidence, decide pass/fail with deterministic assertions, explore a multi-page site into a persisted feature map, and persist run results.
 
 ## Product principles
 
@@ -24,10 +24,13 @@ AI Agent Orchestrator
   └─ Report Agent          (planned)
           │
 AutoQA Core
-  ├─ Test DSL / Case Model
-  ├─ Runner + Lifecycle (page.close + task.finish)
+  ├─ Test DSL v0.3 + JSON Schema Validation (Ajv)
+  ├─ Runner + Lifecycle + Retries + Cancellation
+  ├─ Risk Policy (safe / caution / destructive + approvals)
+  ├─ Secrets Resolver + Redaction
   ├─ Assertion Engine
-  ├─ Evidence Manager (screenshot + semantic snapshot)
+  ├─ Evidence Manager (redacted screenshot + snapshot)
+  ├─ Result Store (result.json + evidence-index.json)
   ├─ Intelligent Explorer (feature map + snapshots + API capture)
   └─ Result Model
           │
@@ -54,9 +57,12 @@ Ego's `createTaskSpace` / `page.*` APIs only exist inside the `ego-browser nodej
 
 ```text
 src/
-  core/          # test case model, runner, lifecycle, result types
+  core/          # test case model, strict schema validation, runner, lifecycle, result types
   assertions/    # deterministic business assertions
-  evidence/      # screenshot and semantic snapshot evidence
+  evidence/      # screenshot and redacted semantic snapshot evidence
+  secrets/       # ${ENV} secret resolution and redaction
+  policies/      # risk policy and approval decisions
+  storage/       # run result + evidence-index persistence
   ego/
     contracts.ts # AutoQA browser boundary (independent of Ego SDK)
     targets.ts   # target normalization and count selector parsing
@@ -68,10 +74,14 @@ src/
     browser-scripts.ts # self-contained in-page DOM/feature extraction
     core.ts      # URL normalization, link filtering, feature flattening
     types.ts     # feature map / baseline schema
-  cli/           # `autoqa doctor` / `autoqa run` / `autoqa explore`
+  cli/           # `autoqa doctor` / `validate` / `run` / `explore`
+schemas/
+  test-case.schema.json # Test DSL v0.3 JSON Schema
 examples/
   p1-smoke.ts    # live P1 acceptance flow against a local fixture
   p1-smoke/case.json / login.html
+  p3-smoke.ts    # live P3 action + persistence acceptance flow
+  p3-smoke/      # form/page2/upload fixture + local server helper
   explorer-smoke.ts # live P2 exploration against a multi-page fixture
   explorer-site/ # multi-page fixture site + local server helper
 tests/           # unit tests + live Ego tests (auto-skip when Ego is absent)
@@ -109,6 +119,13 @@ npm run smoke:p1
 # collect DOM features + Resource Timing APIs + snapshots, persist feature map
 npm run smoke:p2
 
+# P3 acceptance smoke: select/check/upload/scroll/dialog/newPage actions,
+# assertions, evidence and run result persistence
+npm run smoke:p3
+
+# Validate a test case against Test DSL v0.3
+npm run cli -- validate examples/p1-smoke/case.json
+
 # Explore any real site into a persisted feature map
 npm run cli -- explore https://your-site.example/ \
   --project my-project \
@@ -118,10 +135,18 @@ npm run cli -- explore https://your-site.example/ \
   --out artifacts/explorer/feature-map.json \
   --evidence-dir artifacts/explorer/snapshots
 
-# Run any JSON test case from the CLI
+# Run any JSON test case from the CLI (persists result to artifacts/runs by default)
 npm run cli -- run examples/p1-smoke/case.json \
   --base-url http://127.0.0.1:4173 \
-  --evidence-dir artifacts/p1-smoke-cli
+  --evidence-dir artifacts/p1-smoke-cli \
+  --results-dir artifacts/runs
+
+# Caution/destructive cases require explicit opt-in plus an approval id
+npm run cli -- run cases/cleanup.json \
+  --base-url https://staging.example \
+  --allow-destructive \
+  --approval-id CHG-2042 \
+  --approved-by qa-lead
 ```
 
 For the CLI example above, serve `examples/p1-smoke/` with any static server on port 4173 (the page has no external dependencies).
@@ -138,6 +163,13 @@ For the CLI example above, serve `examples/p1-smoke/` with any static server on 
 | `page.getText()` | `page.evaluate(() => document.body.innerText)` |
 | `page.click(target)` | `page.click(selector, { timeout })` |
 | `page.fill(target, value)` | `page.fill(selector, value, { timeout })` |
+| `page.select(target, value)` | `page.selectOption(selector, value, { timeout })` |
+| `page.setInputFiles(target, paths)` | `page.setInputFiles(selector, paths)` |
+| `page.isChecked(target)` | Accessibility tree (`Accessibility.getFullAXTree`) for role locators, CSS/XPath evaluation otherwise |
+| `page.waitForSelector(target, opts)` | `page.waitForSelector(selector, { state, timeout })` |
+| `page.scroll(opts)` | `page.evaluate(() => window.scrollTo/scrollBy(...))` (Ego has no native page scroll API) |
+| `page.acceptDialog(prompt?)` / `dismissDialog()` | `page.acceptDialog(promptText?)` / `page.dismissDialog()` |
+| `task.newPage()` | `task.newPage()` → adapter caches the returned page label |
 | `page.isVisible(target)` | `page.waitForSelector(selector, { state: "visible", timeout })` with timeout → `false` |
 | `page.count(css/xpath/text)` | `page.evaluate(...)` |
 | `page.count(role)` | `page.cdp("Accessibility.getFullAXTree")` role/name matching |
@@ -170,6 +202,18 @@ For the CLI example above, serve `examples/p1-smoke/` with any static server on 
 
 Safety filters skip non-HTTP links, asset/download extensions, and destructive/logout routes (`logout`, `signout`, `delete`, `download`, `export`, `退出`, `删除`, etc.) while still allowing normal GET navigation. A failed `goto` is recorded as a page error with empty features instead of leaking the previous page's data.
 
+## Test execution engine and safety (P3)
+
+- **Strict DSL validation**: cases are validated against `schemas/test-case.schema.json` (Ajv, `additionalProperties: false`, unique step ids) by `autoqa validate` and again before execution.
+- **Expanded actions**: `select`, `check`, `uncheck`, `upload`, `waitSelector`, `waitUrl`, `scroll`, `acceptDialog`, `dismissDialog`, `newPage`, `switchPage` in addition to P1 `goto`/`click`/`fill`/`wait`.
+- **Retries**: per-step `retry: { maxAttempts, delayMs }`; failed attempts are recorded in `StepResult.attempts` and `step:retry` events.
+- **Cancellation**: `runCase(..., { signal })` stops between actions/waits and still captures cleanup and `task.finish`.
+- **Risk policy**: `safe` runs by default; `caution` requires `--allow-caution` + approval id; `destructive` requires `--allow-destructive` + approval id. Blocked cases return `status: "blocked"` without opening a browser.
+- **Secrets**: `${ENV_NAME}` placeholders in step values are resolved from `options.env`/`process.env`; missing variables block the run before the browser opens, and resolved values are masked as `***` in events, errors, results and snapshot evidence.
+- **Result persistence**: `autoqa run` stores `artifacts/runs/<project>/<runId>/result.json` and `evidence-index.json` (`schemaVersion: "autoqa.run.v1"`); override the root with `--results-dir`.
+
+See [docs/test-case-dsl.md](docs/test-case-dsl.md) for the full DSL v0.3 reference.
+
 ## Current implementation status
 
 - [x] Initial architecture and project conventions
@@ -182,12 +226,13 @@ Safety filters skip non-HTTP links, asset/download extensions, and destructive/l
 - [x] CLI smoke run and runtime diagnostics
 - [x] P1 acceptance: real page open + structure snapshot + fill/click + deterministic assertions
 - [x] Intelligent Explorer and feature-map persistence (P2)
-- [ ] Network and Console Inspector
+- [x] P3 execution engine and safety foundations (DSL v0.3 schema, secrets, risk policy, expanded actions, retries/cancellation, result store, CLI `validate`)
+- [ ] Network and Console Inspector / failure triage
 - [ ] HTML report and coverage-gap engine
 - [ ] Agent orchestration
 
 ## Safety and correctness
 
-Do not run destructive actions against production systems. Mark test cases with an explicit environment and risk level. Secrets must be injected through environment variables and must never be written into reports or evidence metadata.
+Do not run destructive actions against production systems. Mark test cases with an explicit environment and risk level; caution/destructive cases are blocked unless explicitly opted in with an approval id. Secrets are injected through environment variables, resolved before execution, and masked from results, events and snapshot evidence.
 
 See [docs/architecture.md](docs/architecture.md) and [docs/test-case-dsl.md](docs/test-case-dsl.md).

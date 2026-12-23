@@ -1,6 +1,6 @@
-# Test case DSL v0.2
+# Test case DSL v0.3
 
-A test case is portable JSON. Browser-specific selectors are expressed as target strings and interpreted only by the Ego adapter (see `src/ego/targets.ts`). Ego is not Playwright, so only Ego locator forms are supported.
+A test case is portable JSON validated against `schemas/test-case.schema.json` by `src/core/schema.ts` (Ajv, `additionalProperties: false`, unique step ids). Browser-specific selectors are expressed as target strings and interpreted only by the Ego adapter (see `src/ego/targets.ts`). Ego is not Playwright, so only Ego locator forms are supported.
 
 ```json
 {
@@ -10,11 +10,15 @@ A test case is portable JSON. Browser-specific selectors are expressed as target
   "environment": "test",
   "priority": "P0",
   "risk": "safe",
+  "tags": ["auth", "smoke"],
+  "preconditions": ["demo user exists"],
   "steps": [
     { "id": "S1", "action": "goto", "value": "/login" },
     { "id": "S2", "action": "fill", "target": "css=#username", "value": "qa-user" },
     { "id": "S3", "action": "fill", "target": "css=#password", "value": "${QA_PASSWORD}" },
-    { "id": "S4", "action": "click", "target": "role:button[name=\"登录\"]" }
+    { "id": "S4", "action": "click", "target": "role:button[name=\"登录\"]", "retry": { "maxAttempts": 2, "delayMs": 500 } },
+    { "id": "S5", "action": "waitUrl", "value": "/dashboard", "timeoutMs": 5000 },
+    { "id": "S6", "action": "waitSelector", "target": "css=#welcome", "state": "visible", "timeoutMs": 5000 }
   ],
   "assertions": [
     { "type": "url", "expected": "/dashboard", "mode": "contains" },
@@ -23,6 +27,13 @@ A test case is portable JSON. Browser-specific selectors are expressed as target
     { "type": "count", "target": "role:button", "expected": 2 }
   ]
 }
+```
+
+Validate a file from the CLI:
+
+```bash
+npm run cli -- validate examples/p1-smoke/case.json
+npm run cli -- validate cases/login.json --json
 ```
 
 ## Targets (Ego locators)
@@ -50,10 +61,74 @@ AutoQA shorthand aliases normalized by the adapter:
 
 ## Supported actions
 
-- `goto`: navigate to an absolute URL or a path resolved against runner `baseUrl`.
-- `click`: click a target through the adapter.
-- `fill`: fill a target with a string value.
-- `wait`: poll page text until it contains the target (bounded by `timeoutMs`, default 10s).
+| Action | Required fields | Value / behavior |
+| --- | --- | --- |
+| `goto` | `value` (URL or path) | Absolute URL, or a path resolved against runner `baseUrl`. Supports `timeoutMs` and `waitUntil` (`commit`, `domcontentloaded`, `load`, `networkidle`). `target` is forbidden. |
+| `click` | `target` | Click through the adapter. |
+| `fill` | `target`, `value` (string) | Replace the input value. |
+| `select` | `target`, `value` | String (value or label), string array for multi-select, or `{ "value": ... }` / `{ "label": ... }` / `{ "index": 0 }`. |
+| `check` / `uncheck` | `target` | Reads `isChecked` first and clicks only when the state differs. Works with CSS, XPath, or role locators. |
+| `upload` | `target`, `value` (string or string[]) | Sets file input files. Relative paths are resolved from the runner process working directory. |
+| `wait` | `target` (text) | Polls page inner text until it contains `target` (default 10s). |
+| `waitSelector` | `target` | Waits for selector state: `attached` / `detached` / `visible` / `hidden` (default 10s). |
+| `waitUrl` | `value` (substring) | Polls current URL until it contains the expected text (default 10s). |
+| `scroll` | optional `value` | `{ "direction": "up" | "down" | "top" | "bottom", "amount": number }`; default direction is `down`, amount 600. |
+| `acceptDialog` | optional `value` (prompt text) | Accepts a pending JavaScript dialog. Fails if no dialog is pending. |
+| `dismissDialog` | none | Dismisses a pending JavaScript dialog. Fails if no dialog is pending. |
+| `newPage` | none | Creates an agent-owned Ego page via `task.newPage()` and switches the current page to it. |
+| `switchPage` | `value` (label, e.g. `p1`) | Switches the current page to a page handle from the TaskSpace. |
+
+Step-level options shared by actions: `timeoutMs` (1–600000), `description`, and `retry`.
+
+### Retries
+
+```json
+{
+  "id": "S4",
+  "action": "click",
+  "target": "css=#submit",
+  "retry": { "maxAttempts": 3, "delayMs": 500 }
+}
+```
+
+`maxAttempts` is 1–5 (default 1), `delayMs` is 0–60000 (default 0). Only failed steps are retried; the result records `attempts` and emits `step:retry` events. Cancellation is never retried.
+
+### Multi-page flows
+
+- The runner starts on page `p1`.
+- `newPage` creates a fresh agent-owned page and makes it current for all following steps and evidence capture.
+- `switchPage` selects an existing page label (`p1`, `p2`, ...).
+- The runner closes every page it opened and then calls `task.finish({ keep: [] })` during cleanup.
+
+### Cancellation
+
+`runCase(testCase, { signal })` accepts an `AbortSignal`. The runner checks it before actions, assertions, retries, and between text/URL polling iterations. A cancelled case returns status `blocked` with `Run cancelled by signal`, and cleanup (evidence, page close, `task.finish`) still runs.
+
+## Risk policy
+
+| Risk | Default | Required to execute |
+| --- | --- | --- |
+| `safe` | allowed | — |
+| `caution` | blocked | `allowCaution: true` (CLI `--allow-caution`) **and** an approval id |
+| `destructive` | blocked | `allowDestructive: true` (CLI `--allow-destructive`) **and** an approval id |
+
+Unknown risk values are always blocked. Blocked cases return `status: "blocked"` with `riskDecision` and never open a browser/TaskSpace. Allowed caution/destructive cases record `approvalId` (and optional `approvedBy`) in `riskDecision`.
+
+```bash
+npm run cli -- run cases/cleanup.json \
+  --base-url https://staging.example \
+  --allow-destructive \
+  --approval-id CHG-2042 \
+  --approved-by qa-lead
+```
+
+## Secrets
+
+- Write `${ENV_NAME}` placeholders in step `value` strings (including inside arrays and objects).
+- Placeholders are resolved from `options.env` (default `process.env`) before any browser opens.
+- Missing variables block the whole case with `status: "blocked"` and list every missing variable and step id.
+- Every resolved secret value is redacted as `***` from step messages, result errors, assertion actual/expected values, runner events, and snapshot evidence files.
+- Never store real passwords or tokens in case JSON.
 
 ## Assertions
 
@@ -63,9 +138,20 @@ AutoQA shorthand aliases normalized by the adapter:
 - `not-visible`: target is not visible (hidden or absent).
 - `count`: target count equals expected. Supported count locators: CSS, role (via accessibility tree, hidden nodes excluded), XPath, and text. Snapshot refs are rejected for counts; use a stable locator.
 
+## Result persistence
+
+`FileResultStore` (`src/storage/run-store.ts`) writes one directory per run:
+
+```text
+artifacts/runs/<project>/<runId>/
+  result.json          # { schemaVersion: "autoqa.run.v1", runId, savedAt, result }
+  evidence-index.json  # { schemaVersion: "autoqa.run.v1", runId, caseId, savedAt, evidence }
+```
+
+`autoqa run` persists to `artifacts/runs` by default; use `--results-dir <dir>` to change the root. Results stored by the runner are already redacted.
+
 ## Rules
 
-- Never store real passwords or tokens in case JSON. `${ENV_NAME}` placeholders are documented for a future secrets module and are not resolved yet.
 - Destructive actions must be explicitly marked with `risk: destructive` and require an execution policy approval.
 - A successful browser action is not a successful test; assertions are required for meaningful pass/fail outcomes.
 - Evidence (screenshot and semantic snapshot) is captured by the runner when `evidenceDir` is provided.

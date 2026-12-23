@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>AutoQA P3 动作夹具</title>
+    <style>
+      body { font-family: sans-serif; margin: 24px; }
+      .spacer { height: 1200px; }
+      .hidden-until-ready { display: none; }
+    </style>
+  </head>
+  <body>
+    <h1>AutoQA P3 动作夹具</h1>
+
+    <label for="color">颜色</label>
+    <select id="color">
+      <option value="red">红色</option>
+      <option value="blue">蓝色</option>
+      <option value="green">绿色</option>
+    </select>
+    <span id="color-result">未选择</span>
+
+    <div>
+      <label><input id="agree" type="checkbox" /> 同意条款</label>
+      <span id="agree-state">未同意</span>
+    </div>
+
+    <div>
+      <label for="file">上传文件</label>
+      <input id="file" type="file" />
+      <span id="file-name">未上传</span>
+    </div>
+
+    <div>
+      <button id="delayed-btn" type="button">生成延迟内容</button>
+      <span id="delayed"></span>
+    </div>
+
+    <div>
+      <button id="alert-btn" type="button">弹出确认</button>
+      <span id="dialog-result">尚未弹窗</span>
+    </div>
+
+    <div>
+      <span id="scroll-state">未滚动</span>
+    </div>
+
+    <div class="spacer">滚动占位区域</div>
+    <div id="scroll-bottom">页面底部</div>
+
+    <script>
+      const color = document.getElementById("color");
+      const colorResult = document.getElementById("color-result");
+      color.addEventListener("change", () => {
+        colorResult.textContent = `已选择:${color.value}`;
+      });
+
+      const agree = document.getElementById("agree");
+      const agreeState = document.getElementById("agree-state");
+      agree.addEventListener("change", () => {
+        agreeState.textContent = agree.checked ? "已同意" : "未同意";
+      });
+
+      const file = document.getElementById("file");
+      const fileName = document.getElementById("file-name");
+      file.addEventListener("change", () => {
+        fileName.textContent = file.files && file.files[0] ? `已上传:${file.files[0].name}` : "未上传";
+      });
+
+      const delayedBtn = document.getElementById("delayed-btn");
+      const delayed = document.getElementById("delayed");
+      delayedBtn.addEventListener("click", () => {
+        delayed.textContent = "";
+        setTimeout(() => {
+          delayed.textContent = "延迟内容已加载";
+        }, 400);
+      });
+
+      const alertBtn = document.getElementById("alert-btn");
+      const dialogResult = document.getElementById("dialog-result");
+      alertBtn.addEventListener("click", () => {
+        const accepted = window.confirm("确认执行操作?");
+        dialogResult.textContent = accepted ? "accepted" : "dismissed";
+      });
+
+      const scrollState = document.getElementById("scroll-state");
+      window.addEventListener("scroll", () => {
+        if (window.scrollY > 100) scrollState.textContent = "已滚动";
+      });
+    </script>
+  </body>
+</html>

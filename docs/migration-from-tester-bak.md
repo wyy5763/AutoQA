@@ -31,5 +31,6 @@ This document records the first-pass migration boundary based on the accessible 
 2. ~~Implement and smoke-test `EgoRuntimeAdapter` using that exact API.~~ (done)
 3. ~~Add adapter contract tests and a non-production live smoke test.~~ (done)
 4. ~~Port baseline schema and menu expansion into Intelligent Explorer.~~ (done: `src/explorer/`, `autoqa explore`, `smoke:p2`)
-5. Add normalized network events and extend evidence capture. (next)
-6. Port coverage-gap and supplemental-case generation.
+5. ~~Build the execution engine and safety foundations.~~ (done: strict DSL v0.3 schema, secrets resolver/redaction, risk policy, P3 actions, retries/cancellation, result store, CLI `validate`/policy flags, `smoke:p3`)
+6. Add normalized network events and extend evidence capture. (next)
+7. Port coverage-gap and supplemental-case generation.

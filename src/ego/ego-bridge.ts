@@ -27,7 +27,11 @@ interface EgoPageLike {
   evaluate(fn: unknown, arg?: unknown): Promise<unknown>;
   click(selector: string, options?: Record<string, unknown>): Promise<unknown>;
   fill(selector: string, value: string, options?: Record<string, unknown>): Promise<unknown>;
+  selectOption(selector: string, value: unknown, options?: Record<string, unknown>): Promise<unknown>;
+  setInputFiles(selector: string, paths: string | string[]): Promise<unknown>;
   waitForSelector(selector: string, options?: Record<string, unknown>): Promise<unknown>;
+  acceptDialog(promptText?: string): Promise<unknown>;
+  dismissDialog(): Promise<unknown>;
   cdp(
     method: string,
     params?: Record<string, unknown>,
@@ -42,6 +46,7 @@ interface EgoTaskLike {
   spaceId: number;
   name?: string;
   page(label: string): EgoPageLike;
+  newPage(): Promise<EgoPageLike>;
   finish(options: { keep: "all" | string[] }): Promise<unknown>;
 }
 
@@ -81,6 +86,24 @@ function serializeError(cause: unknown): { message: string; name?: string; code?
     return result;
   }
   return { message: String(cause) };
+}
+
+function parseBridgeRoleTarget(
+  target: string
+): { role: string; name?: string; nameMode: "exact" | "contains" } | null {
+  const body = target.startsWith("loc=role:")
+    ? target.slice("loc=role:".length)
+    : target.startsWith("role:")
+      ? target.slice("role:".length)
+      : undefined;
+  if (body === undefined) return null;
+  const match = /^([A-Za-z][\w-]*)(?:\[name(\*?)=(?:"([^"]*)"|'([^']*)'|([^\]]*))\])?$/.exec(body.trim());
+  if (!match) throw new Error(`Unsupported role locator syntax: ${target}`);
+  const role = match[1];
+  if (!role) throw new Error(`Invalid role locator: ${target}`);
+  const rawName = match[3] ?? match[4] ?? match[5];
+  if (rawName === undefined) return { role, nameMode: "exact" };
+  return { role, ...(rawName !== undefined ? { name: rawName } : {}), nameMode: match[2] === "*" ? "contains" : "exact" };
 }
 
 async function handle(method: string, params: Record<string, unknown>): Promise<unknown> {
@@ -124,6 +147,11 @@ async function handle(method: string, params: Record<string, unknown>): Promise<
       await task.finish({ keep });
       spaces.delete(space);
       return null;
+    }
+    case "task.newPage": {
+      const task = getTask(String(params.space ?? ""));
+      const created = await task.newPage();
+      return { label: created.label };
     }
     case "page.goto": {
       const page = getPage(String(params.space), String(params.label));
@@ -181,6 +209,139 @@ async function handle(method: string, params: Record<string, unknown>): Promise<
       if (typeof params.timeoutMs === "number") options.timeout = params.timeoutMs;
       await page.fill(String(params.target), String(params.value ?? ""), options);
       return null;
+    }
+    case "page.selectOption": {
+      const page = getPage(String(params.space), String(params.label));
+      const options: Record<string, unknown> = {};
+      if (typeof params.timeoutMs === "number") options.timeout = params.timeoutMs;
+      const selected = await page.selectOption(String(params.target), params.value, options);
+      return selected ?? null;
+    }
+    case "page.setInputFiles": {
+      const page = getPage(String(params.space), String(params.label));
+      const paths = Array.isArray(params.paths) ? params.paths.map(String) : [String(params.paths ?? "")];
+      await page.setInputFiles(String(params.target), paths);
+      return null;
+    }
+    case "page.isChecked": {
+      const page = getPage(String(params.space), String(params.label));
+      const target = String(params.target ?? "");
+      const role = parseBridgeRoleTarget(target);
+      if (role) {
+        const tree = (await page.cdp("Accessibility.getFullAXTree")) as
+          | {
+              nodes?: Array<{
+                ignored?: boolean;
+                role?: { value?: string };
+                name?: { value?: string };
+                properties?: Array<{ name?: string; value?: { value?: unknown } }>;
+              }>;
+            }
+          | undefined;
+        const roleName = role.role.toLowerCase();
+        const expectedName = role.name?.replace(/\s+/g, " ").trim().toLowerCase();
+        const node = (tree?.nodes ?? []).find((item) => {
+          if (item.ignored) return false;
+          if (String(item.role?.value ?? "").toLowerCase() !== roleName) return false;
+          if (expectedName === undefined) return true;
+          const actual = String(item.name?.value ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+          return role.nameMode === "contains" ? actual.includes(expectedName) : actual === expectedName;
+        });
+        if (!node) throw new Error(`No accessible element found for ${target}`);
+        const checked = (node.properties ?? []).find((prop) => prop.name === "checked");
+        if (!checked) throw new Error(`Element does not expose a checked state: ${target}`);
+        const value = checked.value?.value;
+        return value === true || value === "true" || value === "mixed";
+      }
+      let kind: "css" | "xpath" | undefined;
+      let selector = "";
+      if (target.startsWith("loc=css:")) {
+        kind = "css";
+        selector = target.slice("loc=css:".length);
+      } else if (target.startsWith("css=")) {
+        kind = "css";
+        selector = target.slice("css=".length);
+      } else if (target.startsWith("xpath=")) {
+        kind = "xpath";
+        selector = target.slice("xpath=".length);
+      } else if (
+        target.startsWith("text=") ||
+        target.startsWith("loc=") ||
+        target.startsWith("@") ||
+        target.startsWith("ref=")
+      ) {
+        throw new Error(`isChecked only supports CSS, XPath or role locators: ${target}`);
+      } else {
+        kind = "css";
+        selector = target;
+      }
+      const result = await page.evaluate(
+        (spec: { kind: "css" | "xpath"; selector: string }) => {
+          let el: Element | null = null;
+          if (spec.kind === "xpath") {
+            const snapshot = document.evaluate(
+              spec.selector,
+              document,
+              null,
+              XPathResult.FIRST_ORDERED_NODE_TYPE,
+              null
+            );
+            el = snapshot.singleNodeValue as Element | null;
+          } else {
+            el = document.querySelector(spec.selector);
+          }
+          if (!el) return { found: false, checked: false };
+          const input = el as HTMLInputElement;
+          return { found: true, checked: Boolean(input.checked) };
+        },
+        { kind, selector }
+      );
+      const state = result as { found?: boolean; checked?: boolean } | undefined;
+      if (!state?.found) throw new Error(`Element not found for checked state: ${target}`);
+      return Boolean(state.checked);
+    }
+    case "page.waitForSelector": {
+      const page = getPage(String(params.space), String(params.label));
+      const options: Record<string, unknown> = {};
+      if (typeof params.state === "string") options.state = params.state;
+      if (typeof params.timeoutMs === "number") options.timeout = params.timeoutMs;
+      await page.waitForSelector(String(params.target), options);
+      return null;
+    }
+    case "page.scroll": {
+      const page = getPage(String(params.space), String(params.label));
+      const direction = String(params.direction ?? "down");
+      const amount = typeof params.amount === "number" ? params.amount : undefined;
+      await page.evaluate(
+        (spec: { direction: string; amount?: number }) => {
+          const delta = spec.amount ?? 600;
+          if (spec.direction === "top") {
+            window.scrollTo(0, 0);
+          } else if (spec.direction === "bottom") {
+            window.scrollTo(0, document.documentElement.scrollHeight);
+          } else if (spec.direction === "up") {
+            window.scrollBy(0, -delta);
+          } else {
+            window.scrollBy(0, delta);
+          }
+          return window.scrollY;
+        },
+        { direction, ...(amount !== undefined ? { amount } : {}) }
+      );
+      return null;
+    }
+    case "page.acceptDialog": {
+      const page = getPage(String(params.space), String(params.label));
+      const result =
+        params.promptText === undefined
+          ? await page.acceptDialog()
+          : await page.acceptDialog(String(params.promptText));
+      return Boolean(result);
+    }
+    case "page.dismissDialog": {
+      const page = getPage(String(params.space), String(params.label));
+      const result = await page.dismissDialog();
+      return Boolean(result);
     }
     case "page.isVisible": {
       const page = getPage(String(params.space), String(params.label));

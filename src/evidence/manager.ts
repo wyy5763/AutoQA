@@ -2,6 +2,7 @@ import type { EvidenceRecord } from "../core/types.js";
 import type { EgoPageAdapter } from "../ego/contracts.js";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { Redactor } from "../secrets/redact.js";
 
 export interface EvidenceManager {
   captureScreenshot(page: EgoPageAdapter, caseId: string, label: string): Promise<EvidenceRecord>;
@@ -13,7 +14,10 @@ function safeName(value: string): string {
 }
 
 export class FileEvidenceManager implements EvidenceManager {
-  constructor(private readonly directory: string) {}
+  constructor(
+    private readonly directory: string,
+    private readonly redact: Redactor = (text) => text
+  ) {}
 
   async captureScreenshot(page: EgoPageAdapter, caseId: string, label: string): Promise<EvidenceRecord> {
     const fileName = `${safeName(caseId)}-${safeName(label)}-${Date.now()}.png`;
@@ -31,7 +35,7 @@ export class FileEvidenceManager implements EvidenceManager {
   async captureSnapshot(page: EgoPageAdapter, caseId: string, label: string): Promise<EvidenceRecord> {
     const fileName = `${safeName(caseId)}-${safeName(label)}-${Date.now()}.txt`;
     const filePath = path.join(this.directory, fileName);
-    const snapshot = await page.snapshot({ scope: "full_page" });
+    const snapshot = this.redact(await page.snapshot({ scope: "full_page" }));
     await mkdir(this.directory, { recursive: true });
     await writeFile(filePath, snapshot, "utf8");
     return {

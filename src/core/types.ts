@@ -2,6 +2,11 @@ export type TestStatus = "passed" | "failed" | "skipped" | "blocked";
 export type Severity = "critical" | "high" | "medium" | "low";
 export type RiskLevel = "safe" | "caution" | "destructive";
 
+export interface StepRetry {
+  maxAttempts?: number;
+  delayMs?: number;
+}
+
 export interface TestStep {
   id: string;
   action: string;
@@ -9,6 +14,9 @@ export interface TestStep {
   value?: unknown;
   timeoutMs?: number;
   description?: string;
+  state?: "attached" | "detached" | "visible" | "hidden";
+  waitUntil?: "commit" | "domcontentloaded" | "load" | "networkidle";
+  retry?: StepRetry;
 }
 
 export interface TestCase {
@@ -37,6 +45,7 @@ export interface StepResult {
   startedAt: string;
   finishedAt: string;
   durationMs: number;
+  attempts?: number;
   message?: string;
   data?: unknown;
 }
@@ -47,6 +56,14 @@ export interface AssertionResult {
   message: string;
   actual?: unknown;
   expected?: unknown;
+}
+
+export interface RiskDecision {
+  risk: RiskLevel;
+  allowed: boolean;
+  reason: string;
+  approvalId?: string;
+  approvedBy?: string;
 }
 
 export interface TestResult {
@@ -61,6 +78,7 @@ export interface TestResult {
   steps: StepResult[];
   assertions: AssertionResult[];
   evidence: EvidenceRecord[];
+  riskDecision?: RiskDecision;
   error?: string;
 }
 

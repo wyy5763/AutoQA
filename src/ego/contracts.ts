@@ -18,6 +18,20 @@ export interface EgoPageAdapter {
   title?(): Promise<string>;
   click(target: string, options?: { timeoutMs?: number }): Promise<void>;
   fill(target: string, value: string, options?: { timeoutMs?: number }): Promise<void>;
+  select?(
+    target: string,
+    value: EgoSelectValue,
+    options?: { timeoutMs?: number }
+  ): Promise<void>;
+  setInputFiles?(target: string, paths: string[]): Promise<void>;
+  isChecked?(target: string): Promise<boolean>;
+  waitForSelector?(
+    target: string,
+    options?: { state?: EgoWaitState; timeoutMs?: number }
+  ): Promise<void>;
+  scroll?(options?: EgoScrollOptions): Promise<void>;
+  acceptDialog?(promptText?: string): Promise<boolean>;
+  dismissDialog?(): Promise<boolean>;
   isVisible(target: string): Promise<boolean>;
   count(target: string): Promise<number>;
   /**
@@ -34,10 +48,23 @@ export interface EgoPageAdapter {
   close?(): Promise<void>;
 }
 
+export type EgoSelectValue =
+  | string
+  | string[]
+  | { value?: string; label?: string; index?: number };
+
+export type EgoWaitState = "attached" | "detached" | "visible" | "hidden";
+
+export interface EgoScrollOptions {
+  direction?: "up" | "down" | "top" | "bottom";
+  amount?: number;
+}
+
 export interface EgoTaskSpaceAdapter {
   readonly id: string;
   readonly name?: string;
   page(label?: string): EgoPageAdapter;
+  newPage?(): Promise<EgoPageAdapter>;
   /**
    * Ends the Ego goal. In Ego this maps to `task.finish({ keep })`; it closes
    * agent-owned Pages and releases the TaskSpace. It is not equivalent to

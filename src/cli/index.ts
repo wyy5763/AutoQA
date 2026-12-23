@@ -3,24 +3,39 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { runCase } from "../core/runner.js";
-import type { AssertionSpec, TestCase, TestResult, TestStep } from "../core/types.js";
+import { TestCaseValidationError, validateTestCase } from "../core/schema.js";
+import type { RiskApproval } from "../policies/risk-policy.js";
+import type { TestResult } from "../core/types.js";
 import { EgoLiveRuntime } from "../ego/live-adapter.js";
 import { inspectEgoRuntime } from "../ego/runtime-info.js";
 import { exploreSite } from "../explorer/explorer.js";
 import type { ExploreOptions, ExploreResult } from "../explorer/types.js";
+import { FileResultStore } from "../storage/run-store.js";
 
 const USAGE = `AutoQA 2.0 CLI
 
 Usage:
   autoqa doctor
-  autoqa run <case.json> [--base-url <url>] [--evidence-dir <dir>] [--json]
+  autoqa validate <case.json> [--json]
+  autoqa run <case.json> [options]
   autoqa explore <start-url> [options]
   autoqa --help
 
 Commands:
-  doctor   Inspect the installed Ego Lite runtime and API guide version
-  run      Execute a JSON test case against the real Ego browser
-  explore  Explore a real site into a persisted feature map
+  doctor    Inspect the installed Ego Lite runtime and API guide version
+  validate  Validate a test case JSON file against Test DSL v0.3
+  run       Execute a JSON test case against the real Ego browser
+  explore   Explore a real site into a persisted feature map
+
+Run options:
+  --base-url <url>         Base URL for relative goto steps
+  --evidence-dir <dir>     Evidence output directory (screenshots/snapshots)
+  --results-dir <dir>      Run result store directory (default artifacts/runs)
+  --allow-caution          Allow risk=caution cases (requires --approval-id)
+  --allow-destructive      Allow risk=destructive cases (requires --approval-id)
+  --approval-id <id>       Approval identifier recorded in the result audit trail
+  --approved-by <name>     Optional approver recorded with the approval id
+  --json                   Print the full test result JSON
 
 Explore options:
   --project <name>         Project label stored in the feature map
@@ -47,6 +62,9 @@ async function main(argv: string[]): Promise<void> {
       return;
     case "doctor":
       await runDoctor();
+      return;
+    case "validate":
+      await validateCommand(rest);
       return;
     case "run":
       await runCommand(rest);
@@ -78,6 +96,48 @@ async function runDoctor(): Promise<void> {
   if (!info.installed) process.exitCode = 1;
 }
 
+async function validateCommand(args: string[]): Promise<void> {
+  const parsed = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" }
+    }
+  });
+  if (parsed.values.help) {
+    console.log(USAGE);
+    return;
+  }
+  const file = parsed.positionals[0];
+  if (!file) throw new Error("validate requires a test case JSON file");
+  const filePath = path.resolve(process.cwd(), file);
+  const raw: unknown = JSON.parse(await readFile(filePath, "utf8"));
+  try {
+    const testCase = validateTestCase(raw, filePath);
+    if (parsed.values.json) {
+      console.log(JSON.stringify({
+        valid: true,
+        file: filePath,
+        id: testCase.id,
+        steps: testCase.steps.length,
+        assertions: testCase.assertions.length
+      }, null, 2));
+    } else {
+      console.log(
+        `Valid test case: ${testCase.id} (${testCase.steps.length} steps, ${testCase.assertions.length} assertions)`
+      );
+    }
+  } catch (cause) {
+    if (cause instanceof TestCaseValidationError && parsed.values.json) {
+      console.log(JSON.stringify({ valid: false, file: filePath, errors: cause.errors }, null, 2));
+      process.exitCode = 1;
+      return;
+    }
+    throw cause;
+  }
+}
+
 async function runCommand(args: string[]): Promise<void> {
   const parsed = parseArgs({
     args,
@@ -85,6 +145,11 @@ async function runCommand(args: string[]): Promise<void> {
     options: {
       "base-url": { type: "string" },
       "evidence-dir": { type: "string" },
+      "results-dir": { type: "string" },
+      "allow-caution": { type: "boolean" },
+      "allow-destructive": { type: "boolean" },
+      "approval-id": { type: "string" },
+      "approved-by": { type: "string" },
       json: { type: "boolean" },
       help: { type: "boolean", short: "h" }
     }
@@ -95,6 +160,9 @@ async function runCommand(args: string[]): Promise<void> {
   }
   const file = parsed.positionals[0];
   if (!file) throw new Error("run requires a test case JSON file");
+  if (parsed.values["approved-by"] !== undefined && parsed.values["approval-id"] === undefined) {
+    throw new Error("--approved-by requires --approval-id");
+  }
   const filePath = path.resolve(process.cwd(), file);
   const raw: unknown = JSON.parse(await readFile(filePath, "utf8"));
   const testCase = validateTestCase(raw, filePath);
@@ -106,11 +174,26 @@ async function runCommand(args: string[]): Promise<void> {
     if (parsed.values["evidence-dir"] !== undefined) {
       options.evidenceDir = path.resolve(process.cwd(), parsed.values["evidence-dir"]);
     }
+    if (parsed.values["allow-caution"]) options.allowCaution = true;
+    if (parsed.values["allow-destructive"]) options.allowDestructive = true;
+    const approvalId = parsed.values["approval-id"];
+    if (approvalId !== undefined) {
+      const approval: RiskApproval = { id: approvalId };
+      if (parsed.values["approved-by"] !== undefined) {
+        approval.approvedBy = parsed.values["approved-by"];
+      }
+      options.approval = approval;
+    }
     const result = await runCase(testCase, options);
+    const resultsDir = parsed.values["results-dir"] !== undefined
+      ? path.resolve(process.cwd(), parsed.values["results-dir"])
+      : path.resolve(process.cwd(), "artifacts", "runs");
+    const saved = await new FileResultStore(resultsDir).save(result);
     if (parsed.values.json) {
       console.log(JSON.stringify(result, null, 2));
     } else {
       printResult(result);
+      console.log(`Saved run: ${saved.resultPath}`);
     }
     process.exitCode = result.status === "passed" ? 0 : 1;
   } finally {
@@ -230,49 +313,23 @@ function printExploreSummary(result: ExploreResult): void {
   }
 }
 
-export function validateTestCase(raw: unknown, source: string): TestCase {
-  if (!raw || typeof raw !== "object") {
-    throw new Error(`Invalid test case in ${source}: expected a JSON object`);
-  }
-  const value = raw as Record<string, unknown>;
-  for (const field of ["id", "title", "project", "environment"] as const) {
-    if (typeof value[field] !== "string" || !value[field]) {
-      throw new Error(`Invalid test case in ${source}: "${field}" must be a non-empty string`);
-    }
-  }
-  if (!["P0", "P1", "P2", "P3"].includes(String(value.priority))) {
-    throw new Error(`Invalid test case in ${source}: "priority" must be P0/P1/P2/P3`);
-  }
-  if (!["safe", "caution", "destructive"].includes(String(value.risk))) {
-    throw new Error(`Invalid test case in ${source}: "risk" must be safe/caution/destructive`);
-  }
-  if (!Array.isArray(value.steps) || value.steps.length === 0) {
-    throw new Error(`Invalid test case in ${source}: "steps" must be a non-empty array`);
-  }
-  if (!Array.isArray(value.assertions) || value.assertions.length === 0) {
-    throw new Error(`Invalid test case in ${source}: "assertions" must be a non-empty array`);
-  }
-  for (const step of value.steps as TestStep[]) {
-    if (!step || typeof step !== "object" || typeof step.id !== "string" || typeof step.action !== "string") {
-      throw new Error(`Invalid test case in ${source}: every step needs string "id" and "action"`);
-    }
-  }
-  for (const assertion of value.assertions as AssertionSpec[]) {
-    if (!assertion || typeof assertion !== "object" || typeof assertion.type !== "string") {
-      throw new Error(`Invalid test case in ${source}: every assertion needs a string "type"`);
-    }
-  }
-  return raw as TestCase;
-}
-
 function printResult(result: TestResult): void {
   console.log(`Case: ${result.caseId} ${result.title}`);
   console.log(`Status: ${result.status}`);
   console.log(`Duration: ${result.durationMs}ms`);
+  if (result.riskDecision) {
+    const decision = result.riskDecision;
+    const approval = decision.approvalId ? `, approval=${decision.approvalId}` : "";
+    const approver = decision.approvedBy ? `, approvedBy=${decision.approvedBy}` : "";
+    console.log(
+      `Risk: ${decision.risk} (${decision.allowed ? "allowed" : "blocked"}${approval}${approver}) - ${decision.reason}`
+    );
+  }
   if (result.error) console.log(`Error: ${result.error}`);
   console.log("Steps:");
   for (const step of result.steps) {
-    console.log(`  - [${step.status}] ${step.stepId}${step.message ? `: ${step.message}` : ""}`);
+    const attempts = step.attempts && step.attempts > 1 ? ` (attempts: ${step.attempts})` : "";
+    console.log(`  - [${step.status}] ${step.stepId}${attempts}${step.message ? `: ${step.message}` : ""}`);
   }
   console.log("Assertions:");
   for (const assertion of result.assertions) {

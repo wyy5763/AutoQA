@@ -15,10 +15,14 @@
     "doctor": "npm run build && node dist/src/cli/index.js doctor",
     "cli": "node dist/src/cli/index.js",
     "smoke:p1": "npm run build && node dist/examples/p1-smoke.js",
-    "smoke:p2": "npm run build && node dist/examples/explorer-smoke.js"
+    "smoke:p2": "npm run build && node dist/examples/explorer-smoke.js",
+    "smoke:p3": "npm run build && node dist/examples/p3-smoke.js"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "typescript": "^5.7.2"
+  },
+  "dependencies": {
+    "ajv": "^8.20.0"
   }
 }
