@@ -222,7 +222,7 @@ npm run cli -- run cases/cleanup.json \
 ### A3 用例生成与断言强度标记
 
 - A3 生成的新用例统一带 `dslVersion: "0.4"`：写入类功能用例生成 `form-value`（回填输入值）断言，空提交/超长输入异常与边界用例生成 `form-value`（输入清空/保留）断言，P-CYCLE 用例保留写入后文本再读 `text` 断言，UX 用例保留 `visible`。
-- 非 UX 维度用例若所有断言均为结构断言（`visible`/`not-visible`/`count`），用例标签追加 `onlyStructuralAssertions`，供 A5 阶段 5 识别“仅页面结构通过、业务结果未验证”；此类用例不被当作业务通过。
+- 非 UX 维度用例若所有断言均为结构断言（`visible`/`not-visible`/`count`），用例标签追加 `onlyStructuralAssertions`；A5（P7.1 阶段 5）据此（或依据 `result.json` 断言类型）判定 `unverified_business`，此类用例不被当作业务通过，P0/P1 阻断、其他披露并生成可补测缺口请求补充业务断言。
 
 ## Result persistence
 

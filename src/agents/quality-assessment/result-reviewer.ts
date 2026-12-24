@@ -1,6 +1,7 @@
+import { existsSync } from "node:fs";
 import { readJsonFile } from "../base/io.js";
 import type { TestCase, TestResult } from "../../core/types.js";
-import { loadKnowledge } from "../../knowledge/index.js";
+import { loadKnowledge, type EvidenceRequirements } from "../../knowledge/index.js";
 import { buildDefectFromFailure, pageSignalDefect, severityForPriority } from "./defect-analyzer.js";
 import type {
   AutomationIssue,
@@ -17,7 +18,7 @@ export interface ReviewedResult {
   testCase?: TestCase;
   scenarioId?: string;
   featureId?: string;
-  verdict: "passed" | "failed" | "automation_fault" | "blocked" | "unexecuted" | "unverified";
+  verdict: "passed" | "failed" | "automation_fault" | "blocked" | "unexecuted" | "unverified" | "unverified_business";
   defect?: QualityDefect;
   automatedIssue?: AutomationIssue;
   gap?: Omit<QualityCoverageGap, "gapId">;
@@ -34,7 +35,82 @@ export interface ReviewOutcome {
   disclosures: string[];
   passedWithoutAssertions: number;
   passedWithoutEvidence: number;
+  unverifiedBusiness: number;
+  weakAssertionPasses: number;
+  unverifiedBusinessCaseIds: string[];
+  evidenceIssues: number;
+  resultInconsistencies: number;
   highSeverityDefects: number;
+}
+
+interface EvidenceAuditResult {
+  ok: boolean;
+  missingKinds: string[];
+  missingFiles: string[];
+  inconsistencies: string[];
+}
+
+function auditEvidence(
+  result: TestResult | undefined,
+  record: ExecutionCaseResultRecord,
+  requirements: EvidenceRequirements
+): EvidenceAuditResult {
+  const anomalies: { missingKinds: string[]; missingFiles: string[]; inconsistencies: string[] } = {
+    missingKinds: [],
+    missingFiles: [],
+    inconsistencies: []
+  };
+  if (!result) {
+    // Legacy / summary-only records: fall back to the recorded evidence count.
+    const ok = record.evidenceCount > 0;
+    return { ok, ...anomalies };
+  }
+  const requiredKinds: Array<"screenshot" | "snapshot"> = [];
+  if (requirements.requireScreenshot) requiredKinds.push("screenshot");
+  if (requirements.requireSnapshot) requiredKinds.push("snapshot");
+  for (const kind of requiredKinds) {
+    const items = result.evidence.filter((item) => item.kind === kind);
+    if (items.length === 0) {
+      anomalies.missingKinds.push(kind);
+      continue;
+    }
+    for (const item of items) {
+      if (!item.path || item.path.length === 0) {
+        anomalies.missingFiles.push(`${kind}:无路径`);
+        continue;
+      }
+      if (!existsSync(item.path)) anomalies.missingFiles.push(`${kind}:${item.path}`);
+    }
+  }
+  if (result.status !== record.status) {
+    anomalies.inconsistencies.push(`status 记录=${record.status} 结果=${result.status}`);
+  }
+  if (result.assertions.length !== record.assertionCount) {
+    anomalies.inconsistencies.push(`assertionCount 记录=${record.assertionCount} 结果=${result.assertions.length}`);
+  }
+  const failedCount = result.assertions.filter((assertion) => assertion.status === "failed").length;
+  if (failedCount !== record.failedAssertionCount) {
+    anomalies.inconsistencies.push(
+      `failedAssertionCount 记录=${record.failedAssertionCount} 结果=${failedCount}`
+    );
+  }
+  if (result.evidence.length !== record.evidenceCount) {
+    anomalies.inconsistencies.push(`evidenceCount 记录=${record.evidenceCount} 结果=${result.evidence.length}`);
+  }
+  const ok =
+    anomalies.missingKinds.length === 0 &&
+    anomalies.missingFiles.length === 0 &&
+    anomalies.inconsistencies.length === 0;
+  return { ok, ...anomalies };
+}
+
+function riskMetadata(record: ExecutionCaseResultRecord): { riskNotes?: string; dataCleanupPlan?: string } {
+  if (record.risk !== "caution" && record.risk !== "destructive") return {};
+  const quality = loadKnowledge().quality;
+  const metadata: { riskNotes?: string; dataCleanupPlan?: string } = {};
+  if (quality.writeRiskNotes) metadata.riskNotes = quality.writeRiskNotes;
+  if (quality.dataCleanupPlan) metadata.dataCleanupPlan = quality.dataCleanupPlan;
+  return metadata;
 }
 
 function isHighSeverity(severity: DefectSeverity): boolean {
@@ -63,6 +139,11 @@ export function reviewResults(context: ReviewContext): ReviewOutcome {
   const disclosures: string[] = [];
   let passedWithoutAssertions = 0;
   let passedWithoutEvidence = 0;
+  let unverifiedBusiness = 0;
+  let weakAssertionPasses = 0;
+  const unverifiedBusinessCaseIds: string[] = [];
+  let evidenceIssues = 0;
+  let resultInconsistencies = 0;
   let defectSeq = 0;
   let issueSeq = 0;
   let highSeverityDefects = 0;
@@ -100,7 +181,10 @@ export function reviewResults(context: ReviewContext): ReviewOutcome {
         result?.assertions.filter((assertion) => assertion.status === "failed").length ?? record.failedAssertionCount;
       const evidenceCount = result?.evidence.length ?? record.evidenceCount;
       const assertionsOk = assertionCount > 0 && failedAssertionCount === 0;
-      const evidenceOk = evidenceCount > 0;
+      const evidenceAudit = auditEvidence(result, record, knowledge.evidenceRequirements);
+      const inconsistenciesOk = evidenceAudit.inconsistencies.length === 0;
+      const evidenceOk = result ? evidenceAudit.ok : evidenceCount > 0;
+      const scenarioDimension = scenario?.dimension ?? "functional";
       if (!assertionsOk) {
         passedWithoutAssertions += 1;
         reviewed.verdict = "unverified";
@@ -116,7 +200,8 @@ export function reviewResults(context: ReviewContext): ReviewOutcome {
         automationIssues.push(issue);
         reviewed.gap = {
           featureId: scenario?.featureId ?? "UNKNOWN",
-          dimension: scenario?.dimension ?? "functional",
+          dimension: scenarioDimension,
+          sourceDimension: scenarioDimension,
           missingScenario: `用例「${record.title}」缺少断言验证，不能判定通过`,
           category: "execution",
           severity: "high",
@@ -126,14 +211,53 @@ export function reviewResults(context: ReviewContext): ReviewOutcome {
         const blocker = `用例 ${record.caseId} 状态为通过但缺少断言执行记录，不能判定通过`;
         reviewed.blockers.push(blocker);
         blockers.push(blocker);
+      } else if (!inconsistenciesOk) {
+        resultInconsistencies += 1;
+        evidenceIssues += 1;
+        reviewed.verdict = "unverified";
+        const detail = evidenceAudit.inconsistencies.join("；");
+        const issue: AutomationIssue = {
+          issueId: nextIssueId(),
+          category: "result_inconsistency",
+          title: `用例「${record.title}」执行记录与 result.json 不一致`,
+          description: `摘要记录与 result.json 计数/状态不一致（${detail}），不能判定为通过；请修复执行持久化或重新执行`,
+          caseId: record.caseId,
+          runId: record.runId,
+          falsePositiveRisk: true
+        };
+        reviewed.automatedIssue = issue;
+        automationIssues.push(issue);
+        reviewed.gap = {
+          featureId: scenario?.featureId ?? "UNKNOWN",
+          dimension: scenarioDimension,
+          sourceDimension: scenarioDimension,
+          missingScenario: `用例「${record.title}」执行记录与 result.json 不一致（${detail}），结果不可信`,
+          category: "execution",
+          severity: "high",
+          closable: false,
+          suggestedAction: "核对执行摘要与 result.json 持久化逻辑并重新执行该用例"
+        };
+        const blocker = `用例 ${record.caseId} 执行记录与 result.json 计数/状态不一致，不能判定通过`;
+        reviewed.blockers.push(blocker);
+        blockers.push(blocker);
+        disclosures.push(`用例 ${record.caseId} 结果不一致：${detail}`);
       } else if (!evidenceOk) {
         passedWithoutEvidence += 1;
+        evidenceIssues += 1;
         reviewed.verdict = "unverified";
+        const missingParts: string[] = [];
+        if (evidenceAudit.missingKinds.length > 0) {
+          missingParts.push(`缺少${evidenceAudit.missingKinds.join("/")}证据`);
+        }
+        if (evidenceAudit.missingFiles.length > 0) {
+          missingParts.push(`证据文件不存在（${evidenceAudit.missingFiles.slice(0, 3).join("、")}）`);
+        }
+        const detail = result ? missingParts.join("；") || "证据不足" : "缺少证据（截图/Snapshot）";
         const issue: AutomationIssue = {
           issueId: nextIssueId(),
           category: "evidence_missing",
           title: `用例「${record.title}」通过但缺少证据（截图/Snapshot）`,
-          description: "证据不足不能判定通过，请检查 evidenceDir 与 Ego 截图采集",
+          description: `证据不足不能判定通过：${detail}；请检查 evidenceDir 与 Ego 截图采集`,
           caseId: record.caseId,
           runId: record.runId
         };
@@ -141,7 +265,8 @@ export function reviewResults(context: ReviewContext): ReviewOutcome {
         automationIssues.push(issue);
         reviewed.gap = {
           featureId: scenario?.featureId ?? "UNKNOWN",
-          dimension: scenario?.dimension ?? "functional",
+          dimension: scenarioDimension,
+          sourceDimension: scenarioDimension,
           missingScenario: `用例「${record.title}」通过但缺少证据，证据不足不能判定通过`,
           category: "execution",
           severity: "high",
@@ -152,20 +277,66 @@ export function reviewResults(context: ReviewContext): ReviewOutcome {
         reviewed.blockers.push(blocker);
         blockers.push(blocker);
       } else {
-        reviewed.verdict = "passed";
-        if (result) {
-          const signalDefect = pageSignalDefect({
-            defectId: nextDefectId(),
-            testCase: testCase ?? fallbackCase(record),
-            record,
-            ...(scenario !== undefined ? { scenario } : {}),
-            result,
-            workspaceRel: context.workspaceRel
-          });
-          if (signalDefect) {
-            defects.push(signalDefect);
-            reviewed.defect = signalDefect;
-            if (isHighSeverity(signalDefect.severity)) highSeverityDefects += 1;
+        const assertionTypes = result?.assertions.map((assertion) => assertion.assertion.type) ?? [];
+        const structuralOnly = result
+          ? assertionTypes.length > 0 &&
+            assertionTypes.every((type) => !knowledge.assertionStrength.business.includes(type))
+          : testCase?.tags?.includes("onlyStructuralAssertions") === true;
+        const structuralAllowed = knowledge.assertionStrength.structuralAllowedDimensions.includes(scenarioDimension);
+        if (!structuralAllowed && structuralOnly) {
+          unverifiedBusiness += 1;
+          weakAssertionPasses += 1;
+          unverifiedBusinessCaseIds.push(record.caseId);
+          reviewed.verdict = "unverified_business";
+          const issue: AutomationIssue = {
+            issueId: nextIssueId(),
+            category: "weak_assertion_pass",
+            title: `用例「${record.title}」仅通过页面结构断言，业务结果未验证`,
+            description: `断言类型仅包含结构断言（${assertionTypes.join("、") || "onlyStructuralAssertions"}），无法证明业务结果正确；需补充 DSL v0.4 业务结果断言（form-value/attribute/network-status/response-field/text）或人工验证`,
+            caseId: record.caseId,
+            runId: record.runId,
+            falsePositiveRisk: true
+          };
+          reviewed.automatedIssue = issue;
+          automationIssues.push(issue);
+          reviewed.gap = {
+            featureId: scenario?.featureId ?? "UNKNOWN",
+            dimension: scenarioDimension,
+            sourceDimension: scenarioDimension,
+            missingScenario: `用例「${record.title}」仅通过页面结构断言（visible/count 等），业务结果未验证`,
+            category: "execution",
+            severity,
+            closable: true,
+            requiresBusinessAssertion: true,
+            suggestedAction:
+              "为用例补充 DSL v0.4 业务结果断言（form-value/attribute/network-status/response-field/text）或人工验证业务结果",
+            ...riskMetadata(record)
+          };
+          const message = `用例 ${record.caseId} 仅通过页面结构断言，业务结果未验证`;
+          if (isP0P1) {
+            const blocker = `P0/P1 ${message}`;
+            reviewed.blockers.push(blocker);
+            blockers.push(blocker);
+          } else {
+            reviewed.disclosures.push(message);
+            disclosures.push(message);
+          }
+        } else {
+          reviewed.verdict = "passed";
+          if (result) {
+            const signalDefect = pageSignalDefect({
+              defectId: nextDefectId(),
+              testCase: testCase ?? fallbackCase(record),
+              record,
+              ...(scenario !== undefined ? { scenario } : {}),
+              result,
+              workspaceRel: context.workspaceRel
+            });
+            if (signalDefect) {
+              defects.push(signalDefect);
+              reviewed.defect = signalDefect;
+              if (isHighSeverity(signalDefect.severity)) highSeverityDefects += 1;
+            }
           }
         }
       }
@@ -211,6 +382,7 @@ export function reviewResults(context: ReviewContext): ReviewOutcome {
           reviewed.gap = {
             featureId: scenario.featureId,
             dimension: scenario.dimension,
+            sourceDimension: scenario.dimension,
             missingScenario: `场景「${scenario.title}」因自动化故障未取得有效验证结果`,
             category: "execution",
             severity: isP0P1 ? "high" : "medium",
@@ -238,6 +410,7 @@ export function reviewResults(context: ReviewContext): ReviewOutcome {
         reviewed.gap = {
           featureId: scenario?.featureId ?? "UNKNOWN",
           dimension: scenario?.dimension ?? "functional",
+          sourceDimension: scenario?.dimension ?? "functional",
           missingScenario: `用例「${record.title}」因缺少风险审批未执行`,
           category: "execution",
           severity,
@@ -260,6 +433,7 @@ export function reviewResults(context: ReviewContext): ReviewOutcome {
         reviewed.gap = {
           featureId: scenario?.featureId ?? "UNKNOWN",
           dimension: scenario?.dimension ?? "functional",
+          sourceDimension: scenario?.dimension ?? "functional",
           missingScenario: `用例「${record.title}」被阻塞未执行：${record.error ?? "未知原因"}`,
           category: "execution",
           severity: isP0P1 ? "high" : "medium",
@@ -279,6 +453,7 @@ export function reviewResults(context: ReviewContext): ReviewOutcome {
       reviewed.gap = {
         featureId: scenario?.featureId ?? "UNKNOWN",
         dimension: scenario?.dimension ?? "functional",
+        sourceDimension: scenario?.dimension ?? "functional",
         missingScenario: `用例「${record.title}」被跳过未执行`,
         category: "execution",
         severity,
@@ -305,6 +480,7 @@ export function reviewResults(context: ReviewContext): ReviewOutcome {
     const gap: Omit<QualityCoverageGap, "gapId"> = {
       featureId: scenario?.featureId ?? "UNKNOWN",
       dimension: scenario?.dimension ?? "functional",
+      sourceDimension: scenario?.dimension ?? "functional",
       missingScenario: `用例「${testCase.title}」没有任何执行记录（静默未执行）`,
       category: "execution",
       severity: isP0P1 ? "high" : "medium",
@@ -352,6 +528,11 @@ export function reviewResults(context: ReviewContext): ReviewOutcome {
     disclosures,
     passedWithoutAssertions,
     passedWithoutEvidence,
+    unverifiedBusiness,
+    weakAssertionPasses,
+    unverifiedBusinessCaseIds,
+    evidenceIssues,
+    resultInconsistencies,
     highSeverityDefects
   };
 }

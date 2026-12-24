@@ -114,12 +114,42 @@ export interface FailureClassificationRule {
   blocked?: boolean;
 }
 
+export interface AssertionStrengthRules {
+  business: string[];
+  structural: string[];
+  structuralAllowedDimensions: string[];
+  note?: string;
+}
+
+export interface DefectClassificationRules {
+  httpStatusSecurity: number[];
+  serverErrorMin: number;
+  serverErrorCategory: DefectCategory;
+  networkFailureCategory: DefectCategory;
+  notFoundCategory: DefectCategory;
+  uxConsoleCategory: DefectCategory;
+  dimensionCategory: Record<string, DefectCategory>;
+  note?: string;
+}
+
+export interface EvidenceRequirements {
+  requireScreenshot: boolean;
+  requireSnapshot: boolean;
+  requireResultFile: boolean;
+  note?: string;
+}
+
 export interface QualityRulesKnowledge {
   version: number;
   categories: Record<string, string>;
   failureMapping: Record<string, FailureClassificationRule>;
   severityByPriority: Record<string, "critical" | "high" | "medium" | "low">;
   severityRank: Record<string, number>;
+  assertionStrength: AssertionStrengthRules;
+  defectClassification: DefectClassificationRules;
+  evidenceRequirements: EvidenceRequirements;
+  writeRiskNotes?: string;
+  dataCleanupPlan?: string;
   independentReview: {
     requireAssertionsForPassed: boolean;
     requireEvidenceForPassed: boolean;

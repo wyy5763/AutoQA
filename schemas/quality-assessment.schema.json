@@ -87,7 +87,11 @@
           },
           "severity": { "enum": ["critical", "high", "medium", "low"] },
           "suggestedAction": { "type": "string" },
-          "closable": { "type": "boolean" }
+          "closable": { "type": "boolean" },
+          "sourceDimension": { "type": "string" },
+          "requiresBusinessAssertion": { "type": "boolean" },
+          "riskNotes": { "type": "string" },
+          "dataCleanupPlan": { "type": "string" }
         }
       }
     },

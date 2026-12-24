@@ -56,6 +56,14 @@ export interface QualityCoverageGap {
   severity: DefectSeverity;
   suggestedAction?: string;
   closable?: boolean;
+  /** Original scenario dimension preserved when category is "execution". */
+  sourceDimension?: string;
+  /** True when the gap is caused by structural-only assertions and needs a business assertion. */
+  requiresBusinessAssertion?: boolean;
+  /** Risk notes for write/delete gaps routed to retest. */
+  riskNotes?: string;
+  /** Data cleanup plan for write/delete gaps routed to retest. */
+  dataCleanupPlan?: string;
 }
 
 export interface QualityGateResult {
@@ -123,6 +131,8 @@ export interface QualityContextInput {
   caseScenarioMap: Record<string, string>;
   execution: ExecutionSummaryFile;
   coverageFile?: string;
+  designCoverage?: import("../test-design/types.js").TestDesignCoverageFile;
+  designGaps?: import("../test-design/types.js").DesignGapsFile;
   round: number;
   maxRounds: number;
   previousGapKeys: Set<string>;

@@ -16,31 +16,43 @@ export function clampSeverity(severity: DefectSeverity, maxSeverity?: DefectSeve
   return SEVERITY_ORDER[severity] > SEVERITY_ORDER[maxSeverity] ? maxSeverity : severity;
 }
 
+export function httpStatusesFromResult(result: TestResult | undefined): number[] {
+  if (!result) return [];
+  const events = result.events ?? [];
+  const primaryId = result.diagnosis?.primaryEventId;
+  const primary = primaryId ? events.find((event) => event.id === primaryId) : undefined;
+  if (primary && typeof primary.status === "number") return [primary.status];
+  return events
+    .filter((event) => event.type === "network.response" && typeof event.status === "number" && event.status >= 400)
+    .map((event) => event.status as number);
+}
+
 export function defectCategoryForScenario(
   base: KnowledgeDefectCategory,
   scenario: TestScenario | undefined,
-  diagnosis: FailureDiagnosis | undefined
+  diagnosis: FailureDiagnosis | undefined,
+  result?: TestResult
 ): DefectCategory {
-  if (diagnosis?.category === "page_error") return "FUNC";
-  if (diagnosis?.category === "console_error") return "FUNC";
-  if (diagnosis?.category === "network_failure" || diagnosis?.category === "http_error") {
-    return scenario?.dimension === "data_consistency" ? "DATA" : "FUNC";
+  const matrix = loadKnowledge().quality.defectClassification;
+  const dimension = scenario?.dimension;
+  const statuses = httpStatusesFromResult(result);
+  const primaryStatus = statuses[0];
+  if (diagnosis?.category === "page_error" || diagnosis?.category === "console_error") {
+    return dimension === "ux" ? matrix.uxConsoleCategory : "FUNC";
   }
-  switch (scenario?.dimension) {
-    case "business_logic":
-      return "LOGIC";
-    case "data_consistency":
-      return "DATA";
-    case "security":
-    case "permission":
-      return "SECURITY";
-    case "ux":
-      return "UX";
-    case "compatibility":
-      return "COMPATIBILITY";
-    default:
-      return base;
+  if (diagnosis?.category === "http_error") {
+    if (primaryStatus !== undefined && matrix.httpStatusSecurity.includes(primaryStatus)) return "SECURITY";
+    if (dimension === "data_consistency") return "DATA";
+    if (primaryStatus !== undefined && primaryStatus >= matrix.serverErrorMin) return matrix.serverErrorCategory;
+    if (primaryStatus === 404) return matrix.notFoundCategory;
+    return "FUNC";
   }
+  if (diagnosis?.category === "network_failure") {
+    if (dimension === "data_consistency") return "DATA";
+    return matrix.networkFailureCategory;
+  }
+  const mapped = dimension ? matrix.dimensionCategory[dimension] : undefined;
+  return mapped ?? base;
 }
 
 export function failureTitle(
@@ -84,7 +96,7 @@ export function buildDefectFromFailure(input: BuildDefectInput): QualityDefect {
   const rule = knowledge.failureMapping[input.diagnosisCategory] ?? { target: "automation", category: "AUTOMATION" };
   const diagnosis = input.result?.diagnosis;
   const baseCategory = (rule.category === "AUTOMATION" ? "FUNC" : rule.category) as KnowledgeDefectCategory;
-  const category = defectCategoryForScenario(baseCategory, input.scenario, diagnosis);
+  const category = defectCategoryForScenario(baseCategory, input.scenario, diagnosis, input.result);
   const severity = clampSeverity(
     severityForPriority(input.testCase.priority),
     rule.maxSeverity as DefectSeverity | undefined
@@ -144,6 +156,15 @@ export function pageSignalDefect(input: {
     return false;
   });
   if (errorEvents.length === 0) return undefined;
+  const matrix = loadKnowledge().quality.defectClassification;
+  const hasPageOrConsole = errorEvents.some((event) => event.type === "page.error" || event.type === "console.error");
+  const dimension = input.scenario?.dimension;
+  let category: DefectCategory;
+  if (hasPageOrConsole) {
+    category = dimension === "ux" ? matrix.uxConsoleCategory : "FUNC";
+  } else {
+    category = dimension === "data_consistency" ? "DATA" : matrix.networkFailureCategory;
+  }
   const evidenceRefs = (input.result.evidence ?? [])
     .map((item) => item.path)
     .filter((item): item is string => typeof item === "string" && item.length > 0)
@@ -155,9 +176,9 @@ export function pageSignalDefect(input: {
   ];
   const defect: QualityDefect = {
     defectId: input.defectId,
-    category: "FUNC",
+    category,
     severity: clampSeverity(severityForPriority(input.testCase.priority), "medium"),
-    title: `[FUNC] 用例「${input.testCase.title}」通过但执行期间出现页面/网络错误信号`,
+    title: `[${category}] 用例「${input.testCase.title}」通过但执行期间出现页面/网络错误信号`,
     description: `用例断言通过，但独立复核发现 ${errorEvents.length} 条异常事件：${errorEvents
       .slice(0, 5)
       .map((event) => `${event.type}${event.status !== undefined ? `(${event.status})` : ""}`)

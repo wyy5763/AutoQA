@@ -86,7 +86,16 @@ export function computeMetrics(input: BuildReportInput): ReportMetrics {
 
   const execution = input.execution.results;
   const executed = execution.filter((record) => record.status === "passed" || record.status === "failed");
-  const passed = execution.filter((record) => record.status === "passed");
+  const unverifiedBusinessCaseIds = new Set<string>(
+    Array.isArray(input.quality.summary.unverifiedBusinessCaseIds)
+      ? (input.quality.summary.unverifiedBusinessCaseIds as unknown[]).filter((value): value is string => typeof value === "string")
+      : []
+  );
+  // A5 may judge structural-only passes as unverified_business (business result not verified);
+  // those cases are never counted as passed in the report metrics.
+  const passed = execution.filter(
+    (record) => record.status === "passed" && !unverifiedBusinessCaseIds.has(record.caseId)
+  );
   const caseToFeature = new Map<string, string>();
   for (const testCase of input.cases) {
     const scenarioId = input.caseScenarioMap[testCase.id];
@@ -360,11 +369,12 @@ export function buildReport(input: BuildReportInput): BuiltReport {
     execution: {
       total: input.execution.counts.total,
       executed: input.execution.counts.executed,
-      passed: input.execution.counts.passed,
+      passed: metrics.testPassRate.passed,
       failed: input.execution.counts.failed,
       blocked: input.execution.counts.blocked,
       skipped: input.execution.counts.skipped,
-      reused: input.execution.counts.reused
+      reused: input.execution.counts.reused,
+      unverifiedBusiness: input.execution.counts.passed - metrics.testPassRate.passed
     },
     qualityGate: input.quality.gate,
     designGate: input.designCoverage?.gate ?? null,
@@ -435,7 +445,7 @@ export function buildReport(input: BuildReportInput): BuiltReport {
         automatableScenarios: input.scenarios.filter((scenario) => scenario.automatable).length,
         cases: input.cases.length,
         executed: input.execution.counts.executed,
-        passed: input.execution.counts.passed,
+        passed: metrics.testPassRate.passed,
         failed: input.execution.counts.failed,
         blocked: input.execution.counts.blocked,
         skipped: input.execution.counts.skipped,

@@ -10,9 +10,11 @@ import { validateAgainstSchema } from "../base/schema-validator.js";
 import type { TraceabilityEntry } from "../base/types.js";
 import { padNumber, uniqueStrings } from "../base/text.js";
 import type {
+  DesignGapsFile,
   PageExploration,
   ScenarioExclusion,
   TestCasesFile,
+  TestDesignCoverageFile,
   TestScenariosFile,
   TestScenario
 } from "../test-design/types.js";
@@ -99,6 +101,34 @@ export class QualityAssessmentAgent extends BaseAgent<QualityAssessmentAgentInpu
       if (result) resultsByRunId.set(record.runId, result);
       else if (record.status !== "blocked") warnings.push(`未找到用例 ${record.caseId} 的执行结果文件（${record.resultPath ?? "无路径"}）`);
     }
+
+    // Optional design artifacts: capability gaps and the design coverage matrix.
+    let designGaps: DesignGapsFile | undefined;
+    if (input.gapsFile) {
+      try {
+        const raw = await readJsonFile<DesignGapsFile>(path.resolve(input.gapsFile));
+        if (raw.projectId !== context.projectId) {
+          warnings.push(`design-gaps.json 项目不一致（projectId=${raw.projectId}），已忽略（项目数据隔离）`);
+        } else {
+          designGaps = raw;
+        }
+      } catch (cause) {
+        warnings.push(`无法读取设计缺口清单：${cause instanceof Error ? cause.message : String(cause)}`);
+      }
+    }
+    let designCoverage: TestDesignCoverageFile | undefined;
+    if (input.coverageFile) {
+      try {
+        const raw = await readJsonFile<TestDesignCoverageFile>(path.resolve(input.coverageFile));
+        if (raw.projectId !== context.projectId) {
+          warnings.push(`test-design-coverage.json 项目不一致（projectId=${raw.projectId}），已忽略（项目数据隔离）`);
+        } else {
+          designCoverage = raw;
+        }
+      } catch (cause) {
+        warnings.push(`无法读取设计覆盖矩阵：${cause instanceof Error ? cause.message : String(cause)}`);
+      }
+    }
     throwIfAborted(context.signal);
 
     const review = reviewResults({
@@ -139,6 +169,8 @@ export class QualityAssessmentAgent extends BaseAgent<QualityAssessmentAgentInpu
         caseScenarioMap,
         execution,
         ...(input.coverageFile !== undefined ? { coverageFile: input.coverageFile } : {}),
+        ...(designCoverage !== undefined ? { designCoverage } : {}),
+        ...(designGaps !== undefined ? { designGaps } : {}),
         round: context.round,
         maxRounds,
         previousGapKeys
@@ -213,6 +245,12 @@ export class QualityAssessmentAgent extends BaseAgent<QualityAssessmentAgentInpu
       closableCoverageGaps: coverageGaps.filter((gap) => gap.closable !== false).length,
       passedWithoutAssertions: review.passedWithoutAssertions,
       passedWithoutEvidence: review.passedWithoutEvidence,
+      unverifiedBusiness: review.unverifiedBusiness,
+      weakAssertionPasses: review.weakAssertionPasses,
+      unverifiedBusinessCaseIds: review.unverifiedBusinessCaseIds,
+      evidenceIssues: review.evidenceIssues,
+      resultInconsistencies: review.resultInconsistencies,
+      unsupportedCapabilities: gapAnalysis.unsupportedCapabilities,
       gatePassed: gate.passed,
       gateBlockers: gate.blockers.length,
       gateDisclosures: gate.disclosures.length,
@@ -228,7 +266,8 @@ export class QualityAssessmentAgent extends BaseAgent<QualityAssessmentAgentInpu
       coverageGaps,
       retestPlan,
       round: context.round,
-      maxRounds
+      maxRounds,
+      unverifiedBusiness: review.unverifiedBusiness
     });
 
     let qualityAssessment: QualityAssessment = {
@@ -321,7 +360,9 @@ export class QualityAssessmentAgent extends BaseAgent<QualityAssessmentAgentInpu
       input.explorationFile.replace(/\\/g, "/"),
       input.scenariosFile.replace(/\\/g, "/"),
       input.casesFile.replace(/\\/g, "/"),
-      input.executionFile.replace(/\\/g, "/")
+      input.executionFile.replace(/\\/g, "/"),
+      ...(input.coverageFile ? [input.coverageFile.replace(/\\/g, "/")] : []),
+      ...(input.gapsFile ? [input.gapsFile.replace(/\\/g, "/")] : [])
     ];
     trace.push({ artifact: outputRef, sourceRefs });
     if (validated.retestRequestRef) {
@@ -407,11 +448,15 @@ function buildConclusion(input: {
   retestPlan: { retestRequested: boolean; budgetExhausted: boolean };
   round: number;
   maxRounds: number;
+  unverifiedBusiness?: number;
 }): string {
   const parts: string[] = [];
   parts.push(
     `第 ${input.round} 轮质量评估：执行用例 ${input.counts.executionTotal} 条，通过 ${input.counts.passed}，失败 ${input.counts.failed}，阻塞 ${input.counts.blocked}，跳过 ${input.counts.skipped}`
   );
+  if ((input.unverifiedBusiness ?? 0) > 0) {
+    parts.push(`其中 ${input.unverifiedBusiness} 条仅通过页面结构断言，业务结果未验证（不计为通过）`);
+  }
   parts.push(`识别产品缺陷 ${input.defects.length} 项`);
   parts.push(`覆盖缺口 ${input.coverageGaps.length} 项`);
   if (input.gate.passed) {

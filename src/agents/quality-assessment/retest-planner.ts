@@ -58,8 +58,10 @@ export function planRetest(input: PlanRetestInput): PlannedRetest {
     };
   }
   const gaps: RetestRequestGap[] = newGaps.map((gap) => {
+    const sourceDimension = DIMENSIONS.has(gap.sourceDimension ?? "") ? (gap.sourceDimension as TestDimension) : undefined;
+    const fallbackDimension = DIMENSIONS.has(gap.dimension) ? (gap.dimension as TestDimension) : undefined;
     const category: TestDimension = gap.category === "execution"
-      ? "functional"
+      ? sourceDimension ?? fallbackDimension ?? "functional"
       : DIMENSIONS.has(gap.category)
         ? gap.category
         : "functional";
@@ -70,6 +72,11 @@ export function planRetest(input: PlanRetestInput): PlannedRetest {
     };
     const priority = SEVERITY_TO_PRIORITY[gap.severity];
     if (priority !== undefined) item.priority = priority;
+    if (sourceDimension !== undefined) item.sourceDimension = sourceDimension;
+    if (gap.suggestedAction) item.suggestedAction = gap.suggestedAction;
+    if (gap.requiresBusinessAssertion === true) item.requiresBusinessAssertion = true;
+    if (gap.riskNotes) item.riskNotes = gap.riskNotes;
+    if (gap.dataCleanupPlan) item.dataCleanupPlan = gap.dataCleanupPlan;
     return item;
   });
   const priority = newGaps.reduce<Priority>((current, gap) => {

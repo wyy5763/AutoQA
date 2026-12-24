@@ -109,4 +109,4 @@ A3 的 `evaluateDesignGate()` 会根据不可自动场景的 `unsupportedReason`
 - `page.evaluate` 自包含函数读取属性（如 `textarea#note` 的 `aria-label` → `"备注"`）与表单值（如 `input#kw` 的 `value`）可用；`attribute`/`form-value` 在任何页面上均走固定内部 `evaluate` 函数，不接收用户脚本。
 - `page.cdp("Network.getResponseBody", { requestId })` 可读取 XHR/Fetch 响应体（同一请求重复读取仍返回相同响应体），因此 `response-field` 纳入 v0.4 正式交付，而非条件项。
 - `npm run smoke:p7-live` 生成 4 条 v0.4 用例并全部通过（含 `TC-FEAT-001-02` 空提交与 `TC-FEAT-001-03` 超长输入的 `form-value` 断言），`result.json` 中无 `responseBody` 字段。
-- A3 在无明确业务断言可用时生成的用例带 `onlyStructuralAssertions` 标签；阶段 5 的 A5 据此判定 `unverified_business`，不把结构断言通过计为业务通过。
+- A3 在无明确业务断言可用时生成的用例带 `onlyStructuralAssertions` 标签；A5（P7.1 阶段 5 已实现）据此与 `result.json` 断言类型判定 `unverified_business`（P0/P1 阻断、其他披露、不计入 A6 通过数），并通过补测请求（`requiresBusinessAssertion: true`）要求补充业务断言或人工验证。

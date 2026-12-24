@@ -16,8 +16,9 @@
 | `tests/p7.1-environment-fingerprint.test.ts` | P7.1 阶段 2：环境指纹归一化/确定性、A4 同环境复用回归、跨 environment/跨 baseUrl 不复用、旧摘要/旧记录缺指纹不复用、跨环境风险用例重新审批、Orchestrator 环境输入不一致 warning 且不覆盖持久化输入并禁止复用 | 4 | 4/4 通过 |
 | `tests/p7.1-control-confidence.test.ts` | P7.1 阶段 3：控件匹配置信度（精确/包含/Token/短标签降级/歧义/无匹配不回退首个输入框）、破坏性按钮排除与通用按钮唯一回退、文本锚点低置信度标记、A3 低置信度不生成依赖控件用例并披露、标准夹具无回归 | 5 | 5/5 通过 |
 | `tests/p7.1-dsl-v0.4.test.ts` | P7.1 阶段 4：DSL v0.4 Schema 与 v0.3 兼容路由、非法断言拒绝（正则/属性/目标/网络/响应字段）、`attribute`/`form-value`/regex 断言单元、`network-status`/`response-field` 事件上下文断言、Runner 集成（真实事件上下文、脱敏、响应体不落盘、caseVersion 变化、动作失败优先）、A3 生成 v0.4 用例与 `onlyStructuralAssertions` 标记 | 9 | 9/9 通过 |
-| **P7.1 阶段 2–4 小计** | | **18** | **18/18 通过** |
-| 全量回归 `npm test` | 原有 149 项 + P7 54 项 + P7.1 阶段 2–4 18 项 | **221** | **221/221 通过** |
+| `tests/p7.1-a5-quality.test.ts` | P7.1 阶段 5：A5 断言强度（仅结构断言 → `unverified_business`、P0/P1 阻断/P2 披露、UX 结构断言允许、补测路由保留原始维度、`requiresBusinessAssertion`/风险与清理提示）、业务断言通过、证据审查（缺类型/缺文件/计数不一致）、缺陷分类矩阵（401/403、404、5xx、网络失败、console/page 错误）、设计缺口/覆盖矩阵/环境指纹披露、A6 报告不计未验证业务通过 | 5 | 5/5 通过 |
+| **P7.1 阶段 2–5 小计** | | **23** | **23/23 通过** |
+| 全量回归 `npm test` | 原有 149 项 + P7 54 项 + P7.1 阶段 2–5 23 项 | **226** | **226/226 通过** |
 
 运行方式：
 
@@ -103,7 +104,7 @@ npm test
 4. **A2 任务取消未单独测试**：由 `BaseAgent` 统一状态映射保证，A1/A3/A4/A5/A6 与 Orchestrator 均有取消测试。
 5. **A5 对 P0/P1 被审批阻断场景的处理**：作为 `automationIssues`/`blockers`/`disclosures` 记录，不伪造产品缺陷，也不计为通过。
 6. **测试产物与真实环境信息**：`artifacts/`、`reports/` 已被 `.gitignore` 忽略；`workflow-state.json` 不写入 `env`/凭据；报告与用例不回写敏感值。
-7. **A3 自动用例断言强度**：P7.1 阶段 4 的 DSL v0.4 已为自动用例补充 `form-value`（输入回填/清空/保留）等业务结果断言，P-CYCLE 用例保留写入后文本再读；但页面探索无法确定业务提示文案、接口或数据校验时，`functional/exception/boundary` 用例仍可能只含结构断言（`visible`/`not-visible`/`count`），此类用例带 `onlyStructuralAssertions` 标签，A5 在阶段 5 将其判为 `unverified_business` 而非业务通过；自动用例仍不能替代真实项目的人工业务核对。
+7. **A3 自动用例断言强度**：P7.1 阶段 4 的 DSL v0.4 已为自动用例补充 `form-value`（输入回填/清空/保留）等业务结果断言，P-CYCLE 用例保留写入后文本再读；P7.1 阶段 5 的 A5 进一步将仅含结构断言（`visible`/`not-visible`/`count`）通过的非 UX 用例判为 `unverified_business`（P0/P1 阻断、其他披露、不计入 A6 通过数与通过率，并生成可补测缺口请求业务断言）。自动用例仍不能替代真实项目的人工业务核对。
 8. **A1 需求文档格式**：当前确定性解析支持 `.md/.markdown/.txt/.json`；`.docx/.doc/.pdf` 不做伪造解析，只产生 warnings/unknowns（已在 A1 中显式披露）。
 
 ## 7. P7 评审问题复核记录
@@ -163,3 +164,17 @@ npm test
 | 真实 Ego 探针（ego-browser 0.6.5.39） | `page.evaluate` 自包含函数读取属性与表单值可用；`Network.getResponseBody` 可读取 XHR/Fetch 响应体（重复读取仍返回同一响应体）→ `response-field` 纳入 v0.4 正式交付 |
 | 真实 Ego 冒烟 `npm run smoke:p7-live`（ego-browser 0.6.5.39） | 7 阶段全部 `completed(1)`；4/4 用例 passed（`TC-FEAT-001-01` 文本断言；`TC-FEAT-001-02` 空提交表单值断言+文本；`TC-FEAT-001-03` 超长输入表单值断言+文本；`TC-FEAT-001-04` 可见性断言）；`result.json` 中无 `responseBody` 字段；`environmentFingerprint` 按本次 `baseUrl` 端口重新计算并在全部记录一致；`warnings: []` |
 | 兼容性 | 不修改历史测试结果与 v0.3 用例/报告；临时探针未入库；`dist/`、`artifacts/`、`reports/` 均被 `.gitignore` 忽略 |
+
+### 阶段 5：A5 缺陷分类、证据审查、漏测识别与补测建议
+
+| 检查项 | 结果 |
+| --- | --- |
+| `npm run typecheck` | 通过 |
+| `npm test` | **226/226 通过**（原 149 + P7 54 + P7.1 阶段 2–5 23） |
+| 断言强度 | `knowledge/quality-rules/defect-classification.json` 定义 `assertionStrength`（business：text/url/form-value/attribute/network-status/response-field；structural：visible/not-visible/count；仅 `ux` 允许结构断言）；非 UX 仅结构断言通过判 `unverified_business`，写 `weak_assertion_pass` 自动化问题（`falsePositiveRisk: true`）与可补测缺口（`closable: true`、`requiresBusinessAssertion: true`）；P0/P1 进 `blockers`，其他进 `disclosures` |
+| 证据审查 | 对照 `result.json` 校验 screenshot/snapshot 存在性、路径文件存在性、`status/assertionCount/failedAssertionCount/evidenceCount` 与摘要一致；缺失 → `evidence_missing`（`closable: false`），不一致 → `result_inconsistency`（`closable: false`），均阻断；历史摘要无 `result.json` 时退化为 `evidenceCount > 0` |
+| 缺陷分类矩阵 | 401/403 → `SECURITY`；404 → `FUNC`；5xx/网络失败 → `ENVIRONMENT`（`data_consistency` → `DATA`）；console/page 错误 → `FUNC`（`ux` → `UX`）；断言失败按场景维度映射；通过用例的页面/网络错误信号同样按维度分类（`FUNC/UX/ENVIRONMENT/DATA`） |
+| 漏测识别与补测 | 实际加载 `design-gaps.json`（能力缺口只披露、不计可补测缺口）与 `test-design-coverage.json`（缺口单元格/设计门禁未通过披露）；执行摘要环境指纹告警与记录指纹不一致披露；缺口保留 `sourceDimension`，补测路由优先原始维度；写/删缺口附带 `riskNotes`/`dataCleanupPlan`；`RetestRequestGap` 与 `quality-assessment.schema.json` 的 `coverageGaps` 仅新增可选字段 |
+| A6 报告联动 | `metrics.counts.passed`、`testPassRate`、`overview.execution.passed` 不计 `unverified_business`，`overview.execution.unverifiedBusiness` 披露数量；既有报告结构不变 |
+| 真实 Ego 冒烟 `npm run smoke:p7-live`（ego-browser 0.6.5.39） | 7 阶段全部 `completed(1)`；4/4 用例 passed；A5 `gate.passed=true`、`blockers=[]`、`unverifiedBusiness=0`、`evidenceIssues=0`、`resultInconsistencies=0`；真实截图 `.png` 与 Snapshot `.txt` 证据文件均存在并通过审查；`disclosures` 含安全场景未自动执行与 5 类 DSL 能力缺口（`CAP-TEXT-RULE-ASSERTION/CAP-ACCOUNT-CONTEXT/CAP-NETWORK-ASSERTION/CAP-CONTENT-SECURITY-ASSERTION/CAP-DATA-ASSERTION`）；报告 `counts.passed=4`、`overview.execution.unverifiedBusiness=0` |
+| 兼容性 | `DefectCategory` 枚举、`quality-assessment.schema.json`/`retest-request.schema.json` 仅新增可选字段；历史无 `result.json` 的摘要记录行为不变；不修改 v0.3 用例与历史测试结果 |

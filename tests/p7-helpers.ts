@@ -97,8 +97,19 @@ export function createFakePage(options: FakePageOptions = {}): FakePage {
     async currentUrl() {
       return state.url;
     },
-    async screenshot() {
-      calls.push({ method: "screenshot" });
+    async screenshot(filePath?: string) {
+      calls.push({ method: "screenshot", ...(filePath !== undefined ? { filePath } : {}) });
+      if (typeof filePath === "string" && filePath.length > 0) {
+        await mkdir(path.dirname(filePath), { recursive: true });
+        await writeFile(filePath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      }
+    },
+    async maskSensitive(selectors: string[]) {
+      calls.push({ method: "maskSensitive", selectors });
+      return 0;
+    },
+    async unmaskSensitive() {
+      calls.push({ method: "unmaskSensitive" });
     },
     async startMonitoring(monitoring?: { network?: boolean; console?: boolean }) {
       calls.push({ method: "startMonitoring", monitoring });

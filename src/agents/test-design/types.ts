@@ -138,6 +138,12 @@ export interface RetestRequestGap {
   category: TestDimension | "execution";
   missingScenario: string;
   priority?: Priority;
+  /** Original scenario dimension preserved when category is "execution". */
+  sourceDimension?: TestDimension;
+  suggestedAction?: string;
+  requiresBusinessAssertion?: boolean;
+  riskNotes?: string;
+  dataCleanupPlan?: string;
 }
 
 export interface RetestRequest {

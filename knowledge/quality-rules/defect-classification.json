@@ -29,6 +29,37 @@
   },
   "severityByPriority": { "P0": "critical", "P1": "high", "P2": "medium", "P3": "low" },
   "severityRank": { "critical": 4, "high": 3, "medium": 2, "low": 1 },
+  "assertionStrength": {
+    "business": ["text", "url", "form-value", "attribute", "network-status", "response-field"],
+    "structural": ["visible", "not-visible", "count"],
+    "structuralAllowedDimensions": ["ux"],
+    "note": "仅 structural 断言通过时，非 ux 维度判定为 unverified_business（业务结果未验证），不计为通过"
+  },
+  "defectClassification": {
+    "httpStatusSecurity": [401, 403],
+    "serverErrorMin": 500,
+    "serverErrorCategory": "ENVIRONMENT",
+    "networkFailureCategory": "ENVIRONMENT",
+    "notFoundCategory": "FUNC",
+    "uxConsoleCategory": "UX",
+    "dimensionCategory": {
+      "business_logic": "LOGIC",
+      "data_consistency": "DATA",
+      "security": "SECURITY",
+      "permission": "SECURITY",
+      "ux": "UX",
+      "compatibility": "COMPATIBILITY"
+    },
+    "note": "分类矩阵：401/403→SECURITY；404→FUNC；5xx/网络失败→ENVIRONMENT；data_consistency 维度→DATA；console/page error→FUNC（ux 维度→UX）；断言失败按场景维度映射"
+  },
+  "evidenceRequirements": {
+    "requireScreenshot": true,
+    "requireSnapshot": true,
+    "requireResultFile": false,
+    "note": "passed 用例必须包含 screenshot 与 snapshot 证据且文件存在；result.json 不可用时（历史摘要/手工记录）退化为 evidenceCount>0；计数不一致判定为 result_inconsistency"
+  },
+  "writeRiskNotes": "涉及写入/删除/破坏性操作：补测执行需按 Risk Policy 评估风险等级并取得审批，不得绕过审批",
+  "dataCleanupPlan": "补测数据使用专用测试前缀与无害夹具，执行后按测试数据清理方案删除/回滚，禁止在生产环境执行",
   "independentReview": {
     "requireAssertionsForPassed": true,
     "requireEvidenceForPassed": true,

@@ -34,7 +34,24 @@
             ]
           },
           "missingScenario": { "type": "string", "minLength": 1 },
-          "priority": { "enum": ["P0", "P1", "P2", "P3"] }
+          "priority": { "enum": ["P0", "P1", "P2", "P3"] },
+          "sourceDimension": {
+            "enum": [
+              "functional",
+              "exception",
+              "boundary",
+              "permission",
+              "security",
+              "business_logic",
+              "data_consistency",
+              "compatibility",
+              "ux"
+            ]
+          },
+          "suggestedAction": { "type": "string", "minLength": 1 },
+          "requiresBusinessAssertion": { "type": "boolean" },
+          "riskNotes": { "type": "string", "minLength": 1 },
+          "dataCleanupPlan": { "type": "string", "minLength": 1 }
         }
       }
     },

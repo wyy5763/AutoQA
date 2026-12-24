@@ -259,10 +259,10 @@ Orchestrator 不信任 A3 存储的 `gate.passed`，在 `DESIGN_GATE` 阶段重�
     { "issueId": "AI-001", "category": "AUTOMATION | assertion_missing | evidence_missing | approval_required | blocked", "title": "...", "description": "...", "caseId": "...", "runId": "...", "diagnosisCategory": "...", "falsePositiveRisk": true }
   ],
   "coverageGaps": [
-    { "gapId": "GAP-001", "featureId": "FEAT-001", "dimension": "business_logic", "missingScenario": "...", "category": "business_logic | execution", "severity": "high", "suggestedAction": "...", "closable": true }
+    { "gapId": "GAP-001", "featureId": "FEAT-001", "dimension": "business_logic", "missingScenario": "...", "category": "business_logic | execution", "severity": "high", "suggestedAction": "...", "closable": true, "sourceDimension": "business_logic", "requiresBusinessAssertion": false, "riskNotes": "...", "dataCleanupPlan": "..." }
   ],
   "gate": { "passed": false, "blockers": ["..."], "disclosures": ["..."] },
-  "summary": { "round": 1, "maxRounds": 3, "...counts": 0, "aiNarrative": { "qualityConclusion": "...", "defectSuggestionsApplied": [], "model": "..." } },
+  "summary": { "round": 1, "maxRounds": 3, "...counts": 0, "unverifiedBusiness": 0, "weakAssertionPasses": 0, "unverifiedBusinessCaseIds": [], "evidenceIssues": 0, "resultInconsistencies": 0, "unsupportedCapabilities": ["CAP-ACCOUNT-CONTEXT"], "aiNarrative": { "qualityConclusion": "...", "defectSuggestionsApplied": [], "model": "..." } },
   "qualityConclusion": "...",
   "retestRequested": true,
   "retestRequestRef": "quality-assessment/retest-request.json"
@@ -277,13 +277,22 @@ Orchestrator 不信任 A3 存储的 `gate.passed`，在 `DESIGN_GATE` 阶段重�
   "requestId": "RETEST-002",
   "round": 2,
   "reason": "质量判断发现 1 项可补测覆盖缺口：...",
-  "gaps": [{ "featureId": "FEAT-001", "category": "business_logic", "missingScenario": "缺少业务逻辑测试场景（维度 business_logic）", "priority": "P1" }],
+  "gaps": [{ "featureId": "FEAT-001", "category": "business_logic", "missingScenario": "缺少业务逻辑测试场景（维度 business_logic）", "priority": "P1", "sourceDimension": "business_logic", "suggestedAction": "...", "requiresBusinessAssertion": false, "riskNotes": "...", "dataCleanupPlan": "..." }],
   "requiredAction": "test_design",
   "priority": "P1"
 }
 ```
 
 规则：仅 `closable !== false` 且未在上一轮请求中提出的缺口会生成新请求；同一缺口不重复请求；轮次预算用尽时 `retestRequested: false` 并在门禁阻断/披露中说明；AI 仅写 `summary.aiNarrative` 与空 `defect.suggestion`。
+
+A5 复核规则（P7.1 阶段 5，阈值来自 `knowledge/quality-rules/defect-classification.json`）：
+
+- **断言强度**：`passed` 还需至少一条业务断言（`text/url/form-value/attribute/network-status/response-field`）且证据审查通过；非 `ux` 维度仅通过结构断言（`visible/not-visible/count`）判 `unverified_business`（summary 的 `unverifiedBusiness`/`weakAssertionPasses`/`unverifiedBusinessCaseIds` 记录，自动问题 `weak_assertion_pass`），P0/P1 进入 `blockers`、其他进入 `disclosures`；缺口 `closable: true` + `requiresBusinessAssertion: true` 进入补测请求。
+- **证据审查**：校验 screenshot/snapshot 类型、路径文件存在性以及摘要与 `result.json` 的 `status/assertionCount/failedAssertionCount/evidenceCount` 一致性；缺失 → `evidence_missing`，不一致 → `result_inconsistency`，均 `closable: false` 并阻断；`result.json` 不可用时退化为 `evidenceCount > 0`。
+- **缺陷分类矩阵**：401/403 → `SECURITY`；404 → `FUNC`；5xx/网络失败 → `ENVIRONMENT`（`data_consistency` → `DATA`）；console/page 错误 → `FUNC`（`ux` → `UX`）；断言失败按维度映射。通过用例的页面/网络错误信号同样按维度分类。
+- **设计缺口/覆盖矩阵**：加载 `design-gaps.json` 的 `unsupportedCapabilities` 仅披露（不计可补测缺口）；加载 `test-design-coverage.json` 的缺口单元格/设计门禁结果一并披露；执行摘要里的环境指纹不一致/未复用告警写入 `disclosures`。
+- **补测字段**：`RetestRequestGap` 可选 `sourceDimension`（execution 缺口优先按原始维度路由）、`suggestedAction`、`requiresBusinessAssertion`、`riskNotes`、`dataCleanupPlan`（仅写入时设置，由既有风险策略与审批执行）；`quality-assessment.schema.json` 的 `coverageGaps` 同步支持 `sourceDimension/requiresBusinessAssertion/riskNotes/dataCleanupPlan`。
+- **A6 联动**：报告 `metrics.counts.passed`/`testPassRate` 与 `overview.execution.passed` 不计 `unverified_business`，`overview.execution.unverifiedBusiness` 披露数量；其余报告结构不变。
 
 ### 3.7 A6 `test-report/test-report.json`（`test-report.schema.json`）
 
