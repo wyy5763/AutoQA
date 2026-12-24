@@ -36,6 +36,10 @@
 - **文件下载校验**：DSL 无等待下载完成与下载内容/授权校验动作与断言 → `CAP-DOWNLOAD-ASSERTION`（A3 中标记为不可自动执行，需人工执行）。
 - **内容安全断言（XSS/注入）**：DSL 无法检测脚本是否被执行、HTML 是否被转义、错误信息是否泄露敏感细节 → `CAP-CONTENT-SECURITY-ASSERTION`（仅使用无害探测数据，需人工复核或扩展后执行）。
 
+补充说明（P7.1 控件匹配置信度，不改变 DSL v0.3 断言能力）：
+
+- A3 的输入框/按钮/文本锚点选择已纳入确定性匹配与显式置信度（`matchInput/matchPrimaryButton/matchTextAnchor` + `knowledge/workflow-rules/coverage-gate.json` 的 `controlMatching` 阈值）；低置信度或歧义时不自动选择控件、不回退首个输入框，场景标记 `automatable: false` + `unsupportedReason` 或写入排除原因，并在 `warnings` / 设计门禁 `disclosures` 中披露。该能力解决“选对控件”的前置问题，不替代对属性/表单值/网络/响应的断言扩展（见 §2、§4）。
+
 ## 3. 能力缺口 ID 映射（与 `coverage-gate.ts` 一致）
 
 A3 的 `evaluateDesignGate()` 会根据不可自动场景的 `unsupportedReason` 文本匹配 `CAPABILITY_RULES`，汇总到 `design-gaps.json` 的 `unsupportedCapabilities`：

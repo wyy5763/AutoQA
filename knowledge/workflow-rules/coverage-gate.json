@@ -25,6 +25,12 @@
     "requireUnsupportedReason": true,
     "requireP0P1Scenario": true
   },
+  "controlMatching": {
+    "highThreshold": 0.8,
+    "mediumThreshold": 0.5,
+    "ambiguityGap": 0.1,
+    "allowGenericButtonFallback": true
+  },
   "writeKeywords": [
     "新增",
     "添加",

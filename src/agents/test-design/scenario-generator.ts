@@ -7,15 +7,16 @@ import {
   featurePageMap,
   featureText,
   findDownload,
-  findInput,
-  findPrimaryButton,
   findUpload,
   flattenFeatures,
+  hasLowConfidenceControl,
   isDeleteFeature,
   isWriteFeature,
   matchFeatureToPage,
-  matchedSecurityCapabilities,
-  textAnchor
+  matchInput,
+  matchPrimaryButton,
+  matchTextAnchor,
+  matchedSecurityCapabilities
 } from "./rule-engine.js";
 import type {
   ExploredPage,
@@ -59,6 +60,8 @@ export interface GenerateScenariosResult {
   scenarios: TestScenario[];
   exclusions: ScenarioExclusion[];
   warnings: string[];
+  /** Low-confidence control matching disclosures, also surfaced in the design gate. */
+  controlMatchingWarnings: string[];
   stats: {
     newScenarios: number;
     aiScenariosAdded: number;
@@ -73,6 +76,7 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
   const { analysis, exploration, round } = input;
   const uploadFixturePaths = input.uploadFixturePaths ?? [];
   const warnings: string[] = [];
+  const controlMatchingWarnings: string[] = [];
   const scenarios: TestScenario[] = (input.existingScenarios ?? []).map((scenario) => ({ ...scenario }));
   const exclusions: ScenarioExclusion[] = (input.existingExclusions ?? []).map((item) => ({ ...item }));
   const existingScenarioKeys = new Set(scenarios.map((item) => scenarioDedupeKey(item.featureId, item.dimension, item.title)));
@@ -222,8 +226,10 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
     const page = featurePages.get(feature.featureId);
     const matched = matchFeatureToPage(requirement, feature, exploration.pages);
     const caps = matchedSecurityCapabilities(requirement, feature, page);
-    const inputElement = findInput(page, featureText(requirement, feature));
-    const button = findPrimaryButton(page, featureText(requirement, feature));
+    const text = featureText(requirement, feature);
+    const inputMatch = matchInput(page, text);
+    const buttonMatch = matchPrimaryButton(page, text);
+    const anchorMatch = matchTextAnchor(page, text);
     const uploadElement = findUpload(page);
     const downloadElement = findDownload(page);
     const isUploadFeature = uploadElement !== undefined && caps.some((rule) => rule.capability === "upload");
@@ -231,11 +237,28 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
     const isDelete = isDeleteFeature(feature);
     // Delete features share the page with other controls; never borrow another
     // feature's input/button to fabricate exception/boundary scenarios for them.
-    const featureInput = isUploadFeature || isDownloadFeature || isDelete ? undefined : inputElement;
-    const featureButton = isUploadFeature || isDownloadFeature || isDelete ? undefined : button;
+    const shareControls = !(isUploadFeature || isDownloadFeature || isDelete);
+    const inputElement = shareControls ? inputMatch.element : undefined;
+    const button = shareControls ? buttonMatch.element : undefined;
     const hasPermissionTrigger = feature.roles.length > 0 || caps.some((rule) => rule.capability === "permission");
     const pageLabel = page ? `页面 ${page.name}` : "未匹配页面";
     const deleteExclusionReason = "删除类高风险功能默认不生成异常/边界输入自动场景，需单独审批与人工设计";
+    const lowConfidenceNotes: string[] = [];
+    if (shareControls) {
+      if (hasLowConfidenceControl(inputMatch) && (isWriteFeature(feature) || inputMatch.code !== "no_match")) {
+        lowConfidenceNotes.push(`输入框：${inputMatch.reason}`);
+      }
+      if (hasLowConfidenceControl(buttonMatch)) {
+        lowConfidenceNotes.push(`主操作按钮：${buttonMatch.reason}`);
+      }
+      if (lowConfidenceNotes.length > 0) {
+        const message = `功能「${feature.name}」控件匹配置信度不足，未自动选择低置信度控件（${lowConfidenceNotes.join("；")}）`;
+        warnings.push(message);
+        controlMatchingWarnings.push(message);
+      }
+    }
+    const lowConfidenceControlReason =
+      lowConfidenceNotes.length > 0 ? `控件匹配置信度不足，未自动选择控件（${lowConfidenceNotes.join("；")}）` : undefined;
 
     // 1. functional (normal flow)
     addScenario({
@@ -253,7 +276,7 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
     });
 
     // 2. exception (empty submit keeps page usable)
-    if (featureInput && featureButton) {
+    if (inputElement && button) {
       for (const rule of knowledge.boundary.rules.filter((item) => item.dimension === "exception")) {
         addScenario({
           feature,
@@ -265,7 +288,7 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
           risk: "safe",
           source: "knowledge",
           sourceRefs: [`knowledge:boundary-rules#${rule.id}`],
-          stepsText: [`打开${pageLabel}`, `不填写「${featureInput.label}」直接触发「${featureButton.label}」`, "观察页面反馈"],
+          stepsText: [`打开${pageLabel}`, `不填写「${inputElement.label}」直接触发「${button.label}」`, "观察页面反馈"],
           expectedResults: [rule.description],
           ...(rule.automatable ? {} : { automatable: false, unsupportedReason: rule.unsupportedReason ?? "需要业务文案断言" })
         });
@@ -278,12 +301,14 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
           ? deleteExclusionReason
           : isUploadFeature
             ? knowledge.boundary.exclusions.uploadOnly ?? knowledge.boundary.exclusions.noInput ?? "不涉及文本输入"
-            : knowledge.boundary.exclusions.noInput ?? "该功能不涉及文本输入，异常输入场景不适用"
+            : lowConfidenceControlReason ??
+                knowledge.boundary.exclusions.noInput ??
+                "该功能不涉及文本输入，异常输入场景不适用"
       );
     }
 
     // 3. boundary (long input + special characters)
-    if (featureInput && featureButton) {
+    if (inputElement && button) {
       for (const rule of knowledge.boundary.rules.filter((item) => item.dimension === "boundary")) {
         addScenario({
           feature,
@@ -295,7 +320,7 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
           risk: "safe",
           source: "knowledge",
           sourceRefs: [`knowledge:boundary-rules#${rule.id}`],
-          stepsText: [`打开${pageLabel}`, `在「${featureInput.label}」输入边界数据`, `触发「${featureButton.label}」`, "观察页面反馈"],
+          stepsText: [`打开${pageLabel}`, `在「${inputElement.label}」输入边界数据`, `触发「${button.label}」`, "观察页面反馈"],
           expectedResults: [rule.description],
           ...(rule.automatable ? {} : { automatable: false, unsupportedReason: rule.unsupportedReason ?? "需要业务文案断言" })
         });
@@ -308,7 +333,9 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
           ? deleteExclusionReason
           : isUploadFeature
             ? knowledge.boundary.exclusions.uploadOnly ?? knowledge.boundary.exclusions.noInput ?? "不涉及文本输入"
-            : knowledge.boundary.exclusions.noInput ?? "该功能不涉及文本输入，边界输入场景不适用"
+            : lowConfidenceControlReason ??
+                knowledge.boundary.exclusions.noInput ??
+                "该功能不涉及文本输入，边界输入场景不适用"
       );
     }
 
@@ -445,7 +472,7 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
     addExclusion(feature.featureId, "compatibility", "未配置多浏览器/分辨率兼容性执行环境，DSL v0.3 不支持兼容性矩阵");
 
     // 9. ux (key control visible)
-    if (page && (featureButton || textAnchor(page))) {
+    if (page && (button || anchorMatch.element)) {
       addScenario({
         feature,
         requirement,
@@ -459,7 +486,13 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
         expectedResults: ["关键操作控件在页面上可见"]
       });
     } else {
-      addExclusion(feature.featureId, "ux", "未匹配到页面或页面未发现可检查的关键交互控件");
+      addExclusion(
+        feature.featureId,
+        "ux",
+        page && hasLowConfidenceControl(buttonMatch)
+          ? `未发现与功能匹配的关键操作控件（${buttonMatch.reason}），低置信度不自动选择控件`
+          : "未匹配到页面或页面未发现可检查的关键交互控件"
+      );
     }
   }
 
@@ -542,6 +575,7 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
     scenarios,
     exclusions,
     warnings: uniqueStrings(warnings),
+    controlMatchingWarnings: uniqueStrings(controlMatchingWarnings),
     stats: {
       newScenarios,
       aiScenariosAdded,

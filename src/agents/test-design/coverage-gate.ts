@@ -29,6 +29,8 @@ export interface EvaluateDesignGateInput {
   caseScenarioMap: Record<string, string>;
   /** Number of automatable scenarios whose case was cut by the max-cases budget. */
   budgetTruncated?: number;
+  /** Low-confidence control matching disclosures surfaced from scenario generation. */
+  controlMatchingDisclosures?: string[];
 }
 
 export interface EvaluateDesignGateResult {
@@ -332,6 +334,9 @@ export function evaluateDesignGate(input: EvaluateDesignGateInput): EvaluateDesi
   }
   if (unsupportedCapabilities.length > 0) {
     disclosures.push(`存在 ${unsupportedCapabilities.length} 类 DSL 能力缺口：${unsupportedCapabilities.map((item) => item.capabilityId).join(", ")}`);
+  }
+  if (input.controlMatchingDisclosures && input.controlMatchingDisclosures.length > 0) {
+    disclosures.push(...input.controlMatchingDisclosures);
   }
 
   const gate: DesignGateSummary = {

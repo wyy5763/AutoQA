@@ -298,7 +298,8 @@ export class TestDesignAgent extends BaseAgent<TestDesignAgentInput> {
       exclusions: generated.exclusions,
       cases,
       caseScenarioMap,
-      budgetTruncated
+      budgetTruncated,
+      controlMatchingDisclosures: generated.controlMatchingWarnings
     });
     warnings.push(...evaluation.coverage.gate.disclosures);
 

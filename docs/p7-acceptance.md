@@ -14,8 +14,9 @@
 | `tests/p7-orchestrator.test.ts` | Orchestrator 端到端：六阶段完整流程、审批、分阶段、设计门禁重评、失败重试与恢复、NEEDS_INPUT、补测闭环与预算耗尽、用例/时长预算、项目隔离/并发锁/取消、AI 建议与降级/调用预算 | 10 | 10/10 通过 |
 | **P7 合计** | | **54** | **54/54 通过** |
 | `tests/p7.1-environment-fingerprint.test.ts` | P7.1 阶段 2：环境指纹归一化/确定性、A4 同环境复用回归、跨 environment/跨 baseUrl 不复用、旧摘要/旧记录缺指纹不复用、跨环境风险用例重新审批、Orchestrator 环境输入不一致 warning 且不覆盖持久化输入并禁止复用 | 4 | 4/4 通过 |
-| **P7.1 阶段 2 小计** | | **4** | **4/4 通过** |
-| 全量回归 `npm test` | 原有 149 项 + P7 54 项 + P7.1 阶段 2 4 项 | **207** | **207/207 通过** |
+| `tests/p7.1-control-confidence.test.ts` | P7.1 阶段 3：控件匹配置信度（精确/包含/Token/短标签降级/歧义/无匹配不回退首个输入框）、破坏性按钮排除与通用按钮唯一回退、文本锚点低置信度标记、A3 低置信度不生成依赖控件用例并披露、标准夹具无回归 | 5 | 5/5 通过 |
+| **P7.1 阶段 2–3 小计** | | **9** | **9/9 通过** |
+| 全量回归 `npm test` | 原有 149 项 + P7 54 项 + P7.1 阶段 2–3 9 项 | **212** | **212/212 通过** |
 
 运行方式：
 
@@ -133,3 +134,14 @@ npm test
 | 复用规则 | 复用要求 `caseId + caseVersion + environmentFingerprint` 同时一致（摘要级与记录级均校验）；跨 `environment` 或跨 `baseUrl` 不复用；缺少指纹的历史摘要/记录不复用；caution/destructive 跨环境或内容变化后必须重新审批 |
 | 恢复已有任务的环境输入不一致 | `createTask` 返回 `warnings`，写入 `state.stats.inputWarnings`、`state.stats.environmentMismatch` 与事件 `task:warning`，不覆盖持久化输入；此后 `TEST_EXECUTION` 以 `disableReuse` 禁止复用历史结果 |
 | 兼容性 | 不修改 `schemas/test-case.schema.json`（DSL v0.3）与历史 `result.json` 结构；旧摘要缺少指纹时安全降级为“不复用、重新执行/重新审批” |
+
+### 阶段 3：A3 控件匹配置信度
+
+| 检查项 | 结果 |
+| --- | --- |
+| `npm run typecheck` | 通过 |
+| `npm test` | **212/212 通过**（原 149 + P7 54 + P7.1 9） |
+| 真实 Ego 冒烟 `npm run smoke:p7-live`（ego-browser 0.6.5.39） | 7 阶段全部 `completed(1)`；4/4 用例 passed；功能/异常/边界用例仍选中 `input#kw` 与 `button#search`（`goto → fill(css:input#kw) → click(css:button#search)` 等），ux 用例保持可见性检查；`warnings: []`，门禁披露未新增低置信度项 |
+| 匹配规则 | 阈值来自 `knowledge/workflow-rules/coverage-gate.json` 的 `controlMatching`（high 0.8 / medium 0.5 / ambiguityGap 0.1 / allowGenericButtonFallback true）；标签完全一致 1.0、包含 0.85、Token 重叠 `min(0.8, shared/min(labelTokens, featureTokens))`、单字标签降级；破坏性按钮永不选中；通用提交按钮仅在唯一候选且功能文本无删除/退出语义时回退为 `medium` |
+| 低置信度行为 | `matchInput` 不回退 `inputs[0]`；歧义/低于阈值/无匹配时 `element` 为空；依赖该控件的场景 `automatable: false` + `unsupportedReason`，或无场景时写入排除原因；低置信度信息进入 A3 `warnings` 与设计门禁 `disclosures` |
+| 兼容性 | `labelScore` 与 `matchFeatureToPage` 语义不变；旧函数 `findInput/findPrimaryButton/textAnchor` 保留为兼容封装（不再回退首个输入框）；DSL v0.3 未改动 |

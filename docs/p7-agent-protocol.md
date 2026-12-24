@@ -152,6 +152,7 @@ Orchestrator 在调用 Agent 前写入 `running` 任务，结束后写入带 `ou
 - `test-design-coverage.json`：`{ schemaVersion, projectId, round, generatedAt, features: FeatureCoverageRow[], gate: { passed, blockers, disclosures }, stats }`；`stats` 含 `features/scenarios/automatableScenarios/nonAutomatableScenarios/cases/exclusions/missingCells/dimensionCoverage/requiredDimensionCoverageRate/scenarioAutomatableRate`。
 - `design-gaps.json`：`{ schemaVersion, projectId, round, generatedAt, gaps: DesignGap[], unsupportedCapabilities: UnsupportedCapability[] }`。
 - 设计门禁（`knowledge/workflow-rules/coverage-gate.json`）：每功能有正常场景、必需维度（functional/exception/boundary/permission/security/data_consistency）有场景或排除原因、写操作考虑持久化（P-CYCLE/R-CYCLE/D-CYCLE）、自动场景有可执行用例与明确断言、不支持场景有原因、排除原因非空。
+- 控件匹配置信度（`controlMatching`，同文件）：`{ highThreshold: 0.8, mediumThreshold: 0.5, ambiguityGap: 0.1, allowGenericButtonFallback: true }`。输入框/按钮/文本锚点的匹配结果包含 `score/confidence/code/reason`；低置信度或歧义时不自动选择控件、不回退首个输入框，依赖该控件的场景为 `automatable: false` + `unsupportedReason`（或排除原因），并写入 `coverage.gate.disclosures` 与 Agent `warnings`。
 
 ### 3.4 Orchestrator `design-gate/design-gate-result.json`
 

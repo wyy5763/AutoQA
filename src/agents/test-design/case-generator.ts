@@ -5,12 +5,16 @@ import {
   cssTarget,
   featureText,
   findDownload,
-  findInput,
-  findPrimaryButton,
   findUpload,
+  hasLowConfidenceControl,
   isDeleteFeature,
+  isWriteFeature,
+  matchInput,
+  matchPrimaryButton,
+  matchTextAnchor,
   matchedSecurityCapabilities,
-  textAnchor
+  textAnchor,
+  type ControlMatch
 } from "./rule-engine.js";
 import { padNumber, uniqueStrings } from "../base/text.js";
 
@@ -42,22 +46,38 @@ function hasAuthCapability(requirement: RequirementModule, feature: RequirementF
   return matchedSecurityCapabilities(requirement, feature, page).some((rule) => rule.capability === "auth");
 }
 
+function lowConfidenceReason(role: string, match: ControlMatch): string {
+  return `控件匹配置信度不足（${role}：${match.reason}），未自动选择该控件`;
+}
+
+function featureNeedsInput(input: CasePlanInput): boolean {
+  if (isWriteFeature(input.feature)) return true;
+  return /输入|填写|录入/.test(featureText(input.requirement, input.feature));
+}
+
 function planTemplate(input: CasePlanInput): CaseTemplate {
   const page = input.page;
   if (!page) {
     return { kind: "unsupported", reason: "未找到与功能名称匹配的页面，无法生成可执行选择器" };
   }
   const route = page.url;
+  if (input.risk === "destructive" || isDeleteFeature(input.feature)) {
+    return { kind: "unsupported", reason: DELETE_UNSUPPORTED };
+  }
   const featureName = featureText(input.requirement, input.feature);
   const uploadCaps = matchedSecurityCapabilities(input.requirement, input.feature, page).some((rule) => rule.capability === "upload");
   const downloadElement = findDownload(page);
   const uploadElement = findUpload(page);
-  const inputElement = findInput(page, featureName);
-  const button = findPrimaryButton(page, featureName);
-
-  if (input.risk === "destructive" || isDeleteFeature(input.feature)) {
-    return { kind: "unsupported", reason: DELETE_UNSUPPORTED };
-  }
+  const inputMatch = matchInput(page, featureName);
+  const buttonMatch = matchPrimaryButton(page, featureName);
+  const inputElement = inputMatch.element;
+  const button = buttonMatch.element;
+  const missingInputReason = hasLowConfidenceControl(inputMatch)
+    ? lowConfidenceReason("输入框", inputMatch)
+    : "未找到与功能匹配的输入框选择器";
+  const missingButtonReason = hasLowConfidenceControl(buttonMatch)
+    ? lowConfidenceReason("主操作按钮", buttonMatch)
+    : "未找到与功能匹配的主操作按钮选择器，无法完成提交动作";
 
   if (input.dimension === "functional") {
     if (input.risk !== "safe" && input.cycle === "D-CYCLE") {
@@ -77,10 +97,16 @@ function planTemplate(input: CasePlanInput): CaseTemplate {
       return { kind: "unsupported", reason: "登录认证用例需要专用测试账号与会话上下文（禁止在用例中写入真实密码），DSL v0.3 暂不支持" };
     }
     if (!button) {
+      if (hasLowConfidenceControl(buttonMatch)) {
+        return { kind: "unsupported", reason: `${missingButtonReason}，无法完成提交动作` };
+      }
       if (inputElement) {
         return { kind: "unsupported", reason: "未找到与功能匹配的主操作按钮选择器，无法完成提交动作" };
       }
       return { kind: "unsupported", reason: "页面未发现可执行的主操作控件选择器" };
+    }
+    if (!inputElement && featureNeedsInput(input) && inputMatch.code !== "no_element") {
+      return { kind: "unsupported", reason: `${missingInputReason}，无法生成可靠的功能用例` };
     }
     return {
       kind: "click-submit",
@@ -92,7 +118,16 @@ function planTemplate(input: CasePlanInput): CaseTemplate {
 
   if (input.dimension === "exception") {
     if (!inputElement || !button) {
-      return { kind: "unsupported", reason: "该功能不涉及文本输入与提交控件，异常输入场景不适用" };
+      const reasons: string[] = [];
+      if (!inputElement && hasLowConfidenceControl(inputMatch)) reasons.push(lowConfidenceReason("输入框", inputMatch));
+      if (!button && hasLowConfidenceControl(buttonMatch)) reasons.push(lowConfidenceReason("主操作按钮", buttonMatch));
+      return {
+        kind: "unsupported",
+        reason:
+          reasons.length > 0
+            ? `${reasons.join("；")}，异常输入场景无法自动执行`
+            : "该功能不涉及文本输入与提交控件，异常输入场景不适用"
+      };
     }
     return { kind: "empty-submit", route, button };
   }
@@ -103,7 +138,16 @@ function planTemplate(input: CasePlanInput): CaseTemplate {
       return { kind: "unsupported", reason: "需要业务文案/数据清洗断言，DSL v0.3 暂不支持该边界场景自动执行" };
     }
     if (!inputElement || !button) {
-      return { kind: "unsupported", reason: "该功能不涉及文本输入与提交控件，边界输入场景不适用" };
+      const reasons: string[] = [];
+      if (!inputElement && hasLowConfidenceControl(inputMatch)) reasons.push(lowConfidenceReason("输入框", inputMatch));
+      if (!button && hasLowConfidenceControl(buttonMatch)) reasons.push(lowConfidenceReason("主操作按钮", buttonMatch));
+      return {
+        kind: "unsupported",
+        reason:
+          reasons.length > 0
+            ? `${reasons.join("；")}，边界输入场景无法自动执行`
+            : "该功能不涉及文本输入与提交控件，边界输入场景不适用"
+      };
     }
     return { kind: "long-input", route, input: inputElement, button };
   }
@@ -114,7 +158,16 @@ function planTemplate(input: CasePlanInput): CaseTemplate {
     }
     if (input.cycle === "P-CYCLE" || input.cycle === "R-CYCLE") {
       if (!inputElement || !button) {
-        return { kind: "unsupported", reason: "未找到写入所需的输入框与保存按钮选择器，无法生成持久化再读断言" };
+        const reasons: string[] = [];
+        if (!inputElement && hasLowConfidenceControl(inputMatch)) reasons.push(lowConfidenceReason("输入框", inputMatch));
+        if (!button && hasLowConfidenceControl(buttonMatch)) reasons.push(lowConfidenceReason("主操作按钮", buttonMatch));
+        return {
+          kind: "unsupported",
+          reason:
+            reasons.length > 0
+              ? `${reasons.join("；")}，无法生成持久化再读断言`
+              : "未找到写入所需的输入框与保存按钮选择器，无法生成持久化再读断言"
+        };
       }
       return { kind: "persistence", route, input: inputElement, button, value: "autoqa_persist" };
     }
@@ -122,9 +175,15 @@ function planTemplate(input: CasePlanInput): CaseTemplate {
   }
 
   if (input.dimension === "ux") {
-    const targetElement = button ?? textAnchor(page);
+    const anchorMatch = matchTextAnchor(page, featureName);
+    const targetElement = button ?? anchorMatch.element;
     if (!targetElement?.selector) {
-      return { kind: "unsupported", reason: "页面未发现可检查的关键交互控件" };
+      return {
+        kind: "unsupported",
+        reason: hasLowConfidenceControl(buttonMatch)
+          ? `${lowConfidenceReason("主操作按钮", buttonMatch)}，且页面未发现可检查的安全文本锚点`
+          : "页面未发现可检查的关键交互控件"
+      };
     }
     return { kind: "visible", route, target: cssTarget(targetElement.selector) };
   }

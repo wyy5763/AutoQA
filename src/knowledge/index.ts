@@ -145,10 +145,18 @@ export interface DesignGateRules {
   requireP0P1Scenario: boolean;
 }
 
+export interface ControlMatchingRules {
+  highThreshold: number;
+  mediumThreshold: number;
+  ambiguityGap: number;
+  allowGenericButtonFallback: boolean;
+}
+
 export interface WorkflowRulesKnowledge {
   version: number;
   defaults: WorkflowDefaults;
   designGate: DesignGateRules;
+  controlMatching: ControlMatchingRules;
   writeKeywords: string[];
   deleteKeywords: string[];
   primaryActionKeywords: string[];
