@@ -1,5 +1,6 @@
 import type { TestCase } from "../../core/types.js";
 import { loadKnowledge, type TestDimension } from "../../knowledge/index.js";
+import { CURRENT_DSL_LABEL } from "../../knowledge/dsl-capabilities.js";
 import { padNumber, uniqueStrings } from "../base/text.js";
 import { featurePageMap, flattenFeatures, isWriteFeature } from "./rule-engine.js";
 import type {
@@ -101,7 +102,7 @@ const CAPABILITY_RULES: CapabilityRule[] = [
 const GENERIC_CAPABILITY: CapabilityRule = {
   capabilityId: "CAP-ADVANCED-ASSERTION",
   description: "高级断言/测试数据能力",
-  dslGap: "DSL v0.4 不支持该场景所需的高级断言或测试数据能力",
+  dslGap: `${CURRENT_DSL_LABEL} 不支持该场景所需的高级断言或测试数据能力`,
   suggestedExtension: "按 docs/p7-dsl-gaps.md 扩展断言与 Fixture/清理能力",
   matcher: /.*/
 };
@@ -352,7 +353,11 @@ export function evaluateDesignGate(input: EvaluateDesignGateInput): EvaluateDesi
     generatedAt: input.generatedAt,
     features: rows,
     gate,
-    stats
+    stats,
+    selfCheck: {
+      budgetTruncated: input.budgetTruncated ?? 0,
+      controlMatchingDisclosures: [...(input.controlMatchingDisclosures ?? [])]
+    }
   };
   const gapsFile: DesignGapsFile = {
     schemaVersion: 1,

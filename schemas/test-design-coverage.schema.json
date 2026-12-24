@@ -1,0 +1,133 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://autoqa.local/schemas/test-design-coverage.schema.json",
+  "title": "AutoQA P7 Test Design Coverage",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "projectId", "round", "generatedAt", "features", "gate", "stats"],
+  "definitions": {
+    "dimension": {
+      "enum": [
+        "functional",
+        "exception",
+        "boundary",
+        "permission",
+        "security",
+        "business_logic",
+        "data_consistency",
+        "compatibility",
+        "ux"
+      ]
+    }
+  },
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "projectId": { "type": "string", "minLength": 1 },
+    "round": { "type": "integer", "minimum": 1 },
+    "generatedAt": { "type": "string" },
+    "features": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["featureId", "featureName", "requirementId", "priority", "risk", "cells"],
+        "properties": {
+          "featureId": { "type": "string", "minLength": 1 },
+          "featureName": { "type": "string" },
+          "requirementId": { "type": "string" },
+          "priority": { "enum": ["P0", "P1", "P2", "P3"] },
+          "risk": { "enum": ["low", "medium", "high"] },
+          "pageId": { "type": "string" },
+          "pageType": { "type": "string" },
+          "cells": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "featureId",
+                "featureName",
+                "dimension",
+                "required",
+                "status",
+                "scenarioIds",
+                "automatableCount",
+                "caseIds"
+              ],
+              "properties": {
+                "featureId": { "type": "string" },
+                "featureName": { "type": "string" },
+                "dimension": { "$ref": "#/definitions/dimension" },
+                "required": { "type": "boolean" },
+                "status": { "enum": ["scenario", "exclusion", "missing"] },
+                "scenarioIds": { "type": "array", "items": { "type": "string" } },
+                "automatableCount": { "type": "integer", "minimum": 0 },
+                "caseIds": { "type": "array", "items": { "type": "string" } },
+                "exclusionReason": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "gate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["passed", "blockers", "disclosures"],
+      "properties": {
+        "passed": { "type": "boolean" },
+        "blockers": { "type": "array", "items": { "type": "string" } },
+        "disclosures": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "stats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "features",
+        "scenarios",
+        "automatableScenarios",
+        "nonAutomatableScenarios",
+        "cases",
+        "exclusions",
+        "missingCells",
+        "dimensionCoverage",
+        "requiredDimensionCoverageRate",
+        "scenarioAutomatableRate"
+      ],
+      "properties": {
+        "features": { "type": "integer", "minimum": 0 },
+        "scenarios": { "type": "integer", "minimum": 0 },
+        "automatableScenarios": { "type": "integer", "minimum": 0 },
+        "nonAutomatableScenarios": { "type": "integer", "minimum": 0 },
+        "cases": { "type": "integer", "minimum": 0 },
+        "exclusions": { "type": "integer", "minimum": 0 },
+        "missingCells": { "type": "integer", "minimum": 0 },
+        "dimensionCoverage": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["featuresWithScenario", "requiredFeatures", "rate"],
+            "properties": {
+              "featuresWithScenario": { "type": "integer", "minimum": 0 },
+              "requiredFeatures": { "type": "integer", "minimum": 0 },
+              "rate": { "type": "number" }
+            }
+          }
+        },
+        "requiredDimensionCoverageRate": { "type": "number" },
+        "scenarioAutomatableRate": { "type": "number" }
+      }
+    },
+    "selfCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["budgetTruncated", "controlMatchingDisclosures"],
+      "properties": {
+        "budgetTruncated": { "type": "integer", "minimum": 0 },
+        "controlMatchingDisclosures": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

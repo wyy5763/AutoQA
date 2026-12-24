@@ -2,16 +2,24 @@ export class AgentError extends Error {
   readonly code: string;
   readonly details?: Record<string, unknown>;
 
-  constructor(code: string, message: string, options: { details?: Record<string, unknown>; cause?: unknown } = {}) {
+  constructor(
+    code: string,
+    message: string,
+    options: { details?: Record<string, unknown>; missingInputs?: string[]; cause?: unknown } = {}
+  ) {
     super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
     this.name = "AgentError";
     this.code = code;
-    if (options.details !== undefined) this.details = options.details;
+    const details = {
+      ...(options.details ?? {}),
+      ...(options.missingInputs !== undefined ? { missingInputs: [...options.missingInputs] } : {})
+    };
+    if (Object.keys(details).length > 0) this.details = details;
   }
 }
 
 export class AgentInputError extends AgentError {
-  constructor(message: string, options: { details?: Record<string, unknown> } = {}) {
+  constructor(message: string, options: { details?: Record<string, unknown>; missingInputs?: string[] } = {}) {
     super("AGENT_INPUT_INVALID", message, options);
     this.name = "AgentInputError";
   }
@@ -28,7 +36,7 @@ export class AgentValidationError extends AgentError {
 }
 
 export class AgentBlockedError extends AgentError {
-  constructor(message: string, options: { details?: Record<string, unknown> } = {}) {
+  constructor(message: string, options: { details?: Record<string, unknown>; missingInputs?: string[] } = {}) {
     super("AGENT_BLOCKED", message, options);
     this.name = "AgentBlockedError";
   }

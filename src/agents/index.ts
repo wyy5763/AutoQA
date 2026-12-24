@@ -26,11 +26,15 @@ export { TEST_EXECUTION_SYSTEM_PROMPT } from "./test-execution/prompt.js";
 
 export * from "./quality-assessment/types.js";
 export { QualityAssessmentAgent } from "./quality-assessment/agent.js";
-export { QUALITY_ASSESSMENT_SYSTEM_PROMPT, buildQualityNarrativePrompt } from "./quality-assessment/prompt.js";
+export {
+  QUALITY_ASSESSMENT_PROMPT_VERSION,
+  QUALITY_ASSESSMENT_SYSTEM_PROMPT,
+  buildQualityNarrativePrompt
+} from "./quality-assessment/prompt.js";
 
 export * from "./test-report/types.js";
 export { TestReportAgent } from "./test-report/agent.js";
-export { TEST_REPORT_SYSTEM_PROMPT, buildReportNarrativePrompt } from "./test-report/prompt.js";
+export { TEST_REPORT_PROMPT_VERSION, TEST_REPORT_SYSTEM_PROMPT, buildReportNarrativePrompt } from "./test-report/prompt.js";
 
 export interface AgentInstances {
   requirement_analysis: RequirementAnalysisAgent;

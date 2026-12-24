@@ -91,7 +91,8 @@
           "sourceDimension": { "type": "string" },
           "requiresBusinessAssertion": { "type": "boolean" },
           "riskNotes": { "type": "string" },
-          "dataCleanupPlan": { "type": "string" }
+          "dataCleanupPlan": { "type": "string" },
+          "route": { "enum": ["design", "assertion_upgrade", "reexecute", "manual"] }
         }
       }
     },

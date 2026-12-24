@@ -1,0 +1,52 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://autoqa.local/schemas/design-gate-result.schema.json",
+  "title": "AutoQA P7 Design Gate Result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "projectId",
+    "taskId",
+    "round",
+    "checkedAt",
+    "passed",
+    "blockers",
+    "disclosures",
+    "storedGatePassed",
+    "matchesStoredGate",
+    "stats",
+    "gaps",
+    "unsupportedCapabilities"
+  ],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "projectId": { "type": "string", "minLength": 1 },
+    "taskId": { "type": "string", "minLength": 1 },
+    "round": { "type": "integer", "minimum": 1 },
+    "checkedAt": { "type": "string" },
+    "passed": { "type": "boolean" },
+    "blockers": { "type": "array", "items": { "type": "string" } },
+    "disclosures": { "type": "array", "items": { "type": "string" } },
+    "storedGatePassed": { "type": ["boolean", "null"] },
+    "matchesStoredGate": { "type": "boolean" },
+    "statsMatch": { "type": "boolean" },
+    "stats": { "type": "object", "additionalProperties": true },
+    "gaps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["gapId", "featureId", "dimension", "missingScenario", "closable"],
+        "properties": {
+          "gapId": { "type": "string", "minLength": 1 },
+          "featureId": { "type": "string", "minLength": 1 },
+          "dimension": { "type": "string" },
+          "missingScenario": { "type": "string" },
+          "closable": { "type": "boolean" }
+        }
+      }
+    },
+    "unsupportedCapabilities": { "type": "array", "items": { "type": "string" } }
+  }
+}

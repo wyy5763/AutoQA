@@ -13,6 +13,7 @@ import {
   normalizeBaseUrl
 } from "./environment-fingerprint.js";
 import type {
+  ApprovalRequest,
   ExecutionApproval,
   ExecutionCaseResultRecord,
   ExecutionSummaryFile,
@@ -213,6 +214,7 @@ export async function executeTestCases(
   const batchId = `${context.taskId}-R${context.round}`;
   const records: ExecutionCaseResultRecord[] = [];
   const requiresApproval: string[] = [];
+  const approvalRequests: ApprovalRequest[] = [];
   let cancelled = false;
   let reusedCount = 0;
   let sawDslErrors = false;
@@ -339,6 +341,15 @@ export async function executeTestCases(
         effectiveApproval === undefined;
       if (approvalNeeded) {
         requiresApproval.push(testCase.id);
+        if (testCase.risk === "caution" || testCase.risk === "destructive") {
+          approvalRequests.push({
+            caseId: testCase.id,
+            risk: testCase.risk,
+            title: testCase.title,
+            stepsSummary: summarizeStepsForApproval(testCase),
+            approvalId: `${testCase.id}-${environmentFingerprint.slice(0, 8)}`
+          });
+        }
         const blocked = createBlockedResult(testCase, preflight.riskDecision, preflight.reason, context.now, undefined, {
           runId
         });
@@ -459,8 +470,16 @@ export async function executeTestCases(
     unknowns: Array.from(new Set(unknowns))
   };
   if (input.baseUrl !== undefined) summary.baseUrl = input.baseUrl;
+  if (approvalRequests.length > 0) summary.approvalRequests = approvalRequests;
   if (cancelled) summary.cancelled = true;
   return summary;
+}
+
+/** Action/target summary for approvers; never includes step values or secrets. */
+function summarizeStepsForApproval(testCase: TestCase): string {
+  const parts = testCase.steps.slice(0, 6).map((step) => (step.target ? `${step.action}(${step.target})` : step.action));
+  const suffix = testCase.steps.length > 6 ? ` ...(+${testCase.steps.length - 6})` : "";
+  return `${parts.join(" -> ")}${suffix}`;
 }
 
 async function readPreviousSummary(filePath: string, optional = false): Promise<ExecutionSummaryFile | undefined> {

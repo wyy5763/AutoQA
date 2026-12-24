@@ -72,8 +72,56 @@
     "retestRounds": { "type": "integer", "minimum": 0 },
     "retestHistory": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
     "budgets": { "type": "object", "additionalProperties": true },
-    "stats": { "type": "object", "additionalProperties": true },
-    "inputs": { "type": "object", "additionalProperties": true },
+    "stats": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "totalRunMs": { "type": "number", "minimum": 0 },
+        "aiCalls": { "type": "integer", "minimum": 0 },
+        "requiresApproval": { "type": "array", "items": { "type": "string" } },
+        "environmentMismatch": { "type": "object", "additionalProperties": true },
+        "inputWarnings": { "type": "array", "items": { "type": "string" } },
+        "retestBudgetExhausted": { "type": "object", "additionalProperties": true },
+        "failedAt": { "type": "object", "additionalProperties": true }
+      }
+    },
+    "inputs": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "environment": { "type": "string" },
+        "baseUrl": { "type": "string" },
+        "feature": { "type": "string" },
+        "author": { "type": "string" },
+        "origin": { "type": "string" },
+        "reportsRoot": { "type": "string" },
+        "uploadFixturePaths": { "type": "array", "items": { "type": "string" } },
+        "allowCaution": { "type": "boolean" },
+        "allowDestructive": { "type": "boolean" },
+        "ignoreHTTPSErrors": { "type": "boolean" },
+        "maskSelectors": { "type": "array", "items": { "type": "string" } },
+        "dryRun": { "type": "boolean" },
+        "environmentKind": { "type": "string" },
+        "requiredEnvVars": { "type": "array", "items": { "type": "string" } },
+        "accounts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "usernameEnv"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "usernameEnv": { "type": "string", "minLength": 1 },
+              "passwordEnv": { "type": "string", "minLength": 1 },
+              "role": { "type": "string" }
+            }
+          }
+        },
+        "fixtureDir": { "type": "string" },
+        "cleanupStrategy": { "type": "string" },
+        "exploreOptions": { "type": "object", "additionalProperties": true }
+      }
+    },
     "error": { "type": "string" },
     "createdAt": { "type": "string" },
     "updatedAt": { "type": "string" },

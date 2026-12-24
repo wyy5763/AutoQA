@@ -64,6 +64,8 @@ export interface QualityCoverageGap {
   riskNotes?: string;
   /** Data cleanup plan for write/delete gaps routed to retest. */
   dataCleanupPlan?: string;
+  /** How the gap should be closed: design / assertion_upgrade / reexecute / manual. */
+  route?: "design" | "assertion_upgrade" | "reexecute" | "manual";
 }
 
 export interface QualityGateResult {

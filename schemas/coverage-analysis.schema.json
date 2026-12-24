@@ -1,0 +1,15 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://autoqa.local/schemas/coverage-analysis.schema.json",
+  "title": "AutoQA P7 Coverage Analysis",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["metrics", "designStats", "features", "gaps", "unsupportedCapabilities"],
+  "properties": {
+    "metrics": { "type": "object", "additionalProperties": true },
+    "designStats": { "type": ["object", "null"], "additionalProperties": true },
+    "features": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+    "gaps": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+    "unsupportedCapabilities": { "type": "array", "items": { "type": "object", "additionalProperties": true } }
+  }
+}

@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+export * from "./dsl-capabilities.js";
+
 export const TEST_DIMENSIONS = [
   "functional",
   "exception",

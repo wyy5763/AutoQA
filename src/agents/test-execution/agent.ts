@@ -4,6 +4,8 @@ import { emitAgentLog, type AgentContext } from "../base/agent-context.js";
 import { AgentInputError, throwIfAborted } from "../base/agent-errors.js";
 import type { AgentExecutionOutcome } from "../base/agent-result.js";
 import { ensureDir, readJsonFile, refPath, writeJsonFile } from "../base/io.js";
+import { validateAgainstSchema } from "../base/schema-validator.js";
+import { uniqueStrings } from "../base/text.js";
 import type { TraceabilityEntry } from "../base/types.js";
 import { executeTestCases, type LoadedCasesFile } from "./execution-adapter.js";
 import type { TestExecutionAgentInput, TestExecutionAgentOutput } from "./types.js";
@@ -18,7 +20,7 @@ export class TestExecutionAgent extends BaseAgent<TestExecutionAgentInput> {
     trace: TraceabilityEntry[]
   ): Promise<AgentExecutionOutcome> {
     if (!input.casesFile) {
-      throw new AgentInputError("测试执行需要 casesFile（test-cases.json）");
+      throw new AgentInputError("测试执行需要 casesFile（test-cases.json）", { missingInputs: ["casesFile"] });
     }
     throwIfAborted(context.signal);
     await ensureDir(context.artifactsDir);
@@ -51,7 +53,12 @@ export class TestExecutionAgent extends BaseAgent<TestExecutionAgentInput> {
       log: (event) => emitAgentLog(context, { type: event.type, ...(event.detail !== undefined ? { detail: event.detail } : {}) })
     });
     const summaryPath = path.join(context.artifactsDir, "execution-summary.json");
-    await writeJsonFile(summaryPath, summary);
+    const validatedSummary = validateAgainstSchema<typeof summary>(
+      "execution-summary.schema.json",
+      summary,
+      "execution-summary.json"
+    );
+    await writeJsonFile(summaryPath, validatedSummary);
     const summaryRef = refPath(context.workspaceDir, summaryPath);
     const casesRef = input.casesFile.replace(/\\/g, "/");
     trace.push({ artifact: summaryRef, sourceRefs: [casesRef] });
@@ -69,6 +76,14 @@ export class TestExecutionAgent extends BaseAgent<TestExecutionAgentInput> {
     });
 
     const counts = summary.counts;
+    const evidenceRefs = uniqueStrings(
+      summary.results.flatMap((record) => [
+        ...(record.resultPath ? [refPath(context.workspaceDir, record.resultPath)] : []),
+        ...(record.evidenceIndexPath ? [refPath(context.workspaceDir, record.evidenceIndexPath)] : []),
+        ...(record.eventsPath ? [refPath(context.workspaceDir, record.eventsPath)] : []),
+        ...(record.evidencePaths ?? [])
+      ])
+    );
     const output: TestExecutionAgentOutput = { summaryFile: summaryPath, summary };
     const metrics = {
       round: context.round,
@@ -89,6 +104,7 @@ export class TestExecutionAgent extends BaseAgent<TestExecutionAgentInput> {
         summary: `测试执行已取消（第 ${context.round} 轮）：已完成 ${counts.executed} 条，共记录 ${counts.total} 条`,
         outputRef: summaryRef,
         outputRefs: [summaryRef],
+        evidenceRefs,
         warnings: summary.warnings,
         unknowns: summary.unknowns,
         nextAction: null,
@@ -101,6 +117,7 @@ export class TestExecutionAgent extends BaseAgent<TestExecutionAgentInput> {
         summary: `测试执行等待风险审批（第 ${context.round} 轮）：${summary.requiresApproval.length} 条 caution/destructive 用例缺少审批，已阻止执行`,
         outputRef: summaryRef,
         outputRefs: [summaryRef],
+        evidenceRefs,
         warnings: summary.warnings,
         unknowns: summary.unknowns,
         nextAction: "approval_required",
@@ -112,6 +129,7 @@ export class TestExecutionAgent extends BaseAgent<TestExecutionAgentInput> {
       summary: `测试执行完成（第 ${context.round} 轮）：共 ${counts.total} 条，通过 ${counts.passed}，失败 ${counts.failed}，阻塞 ${counts.blocked}，跳过 ${counts.skipped}，复用 ${counts.reused}，实际执行 ${counts.executed}`,
       outputRef: summaryRef,
       outputRefs: [summaryRef],
+      evidenceRefs,
       warnings: summary.warnings,
       unknowns: summary.unknowns,
       nextAction: "quality_assessment",

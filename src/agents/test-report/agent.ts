@@ -20,7 +20,7 @@ import type { ExecutionSummaryFile } from "../test-execution/types.js";
 import type { QualityAssessment } from "../quality-assessment/types.js";
 import { renderReportHtml } from "./html.js";
 import { renderDefectsMarkdown, renderReportMarkdown } from "./markdown.js";
-import { buildReportNarrativePrompt } from "./prompt.js";
+import { buildReportNarrativePrompt, TEST_REPORT_PROMPT_VERSION } from "./prompt.js";
 import { buildReport } from "./report-analyzer.js";
 import type { TestReport, TestReportAgentInput, TestReportAgentOutput } from "./types.js";
 
@@ -39,6 +39,7 @@ export class TestReportAgent extends BaseAgent<TestReportAgentInput> {
     context: AgentContext,
     trace: TraceabilityEntry[]
   ): Promise<AgentExecutionOutcome> {
+    const missingInputs: string[] = [];
     for (const [label, value] of [
       ["requirementsFile", input.requirementsFile],
       ["explorationFile", input.explorationFile],
@@ -47,7 +48,10 @@ export class TestReportAgent extends BaseAgent<TestReportAgentInput> {
       ["executionFile", input.executionFile],
       ["qualityFile", input.qualityFile]
     ] as const) {
-      if (!value) throw new AgentInputError(`测试报告缺少输入 ${label}`);
+      if (!value) missingInputs.push(label);
+    }
+    if (missingInputs.length > 0) {
+      throw new AgentInputError(`测试报告缺少输入 ${missingInputs.join("、")}`, { missingInputs });
     }
     throwIfAborted(context.signal);
     await ensureDir(context.artifactsDir);
@@ -56,9 +60,9 @@ export class TestReportAgent extends BaseAgent<TestReportAgentInput> {
 
     const analysis = await loadArtifact<RequirementAnalysis>(input.requirementsFile, "requirement-analysis.schema.json", "requirement-analysis.json");
     const exploration = await loadArtifact<PageExploration>(input.explorationFile, "page-exploration.schema.json", "page-exploration.json");
-    const scenariosFile = await loadArtifact<TestScenariosFile>(input.scenariosFile, undefined, "test-scenarios.json");
-    const casesFile = await loadArtifact<TestCasesFile>(input.casesFile, undefined, "test-cases.json");
-    const execution = await loadArtifact<ExecutionSummaryFile>(input.executionFile, undefined, "execution-summary.json");
+    const scenariosFile = await loadArtifactTolerant<TestScenariosFile>(input.scenariosFile, "test-scenarios.schema.json", "test-scenarios.json", warnings);
+    const casesFile = await loadArtifactTolerant<TestCasesFile>(input.casesFile, "test-cases.schema.json", "test-cases.json", warnings);
+    const execution = await loadArtifactTolerant<ExecutionSummaryFile>(input.executionFile, "execution-summary.schema.json", "execution-summary.json", warnings);
     const quality = await loadArtifact<QualityAssessment>(input.qualityFile, "quality-assessment.schema.json", "quality-assessment.json");
     const projectChecks: Array<[string, string]> = [
       ["requirement-analysis.json", analysis.projectId],
@@ -175,6 +179,7 @@ export class TestReportAgent extends BaseAgent<TestReportAgentInput> {
         schemaFile: "ai-report-narrative.schema.json",
         systemPrompt: prompt.systemPrompt,
         userPrompt: prompt.userPrompt,
+        promptVersion: TEST_REPORT_PROMPT_VERSION,
         signal: context.signal,
         trace
       });
@@ -212,8 +217,23 @@ export class TestReportAgent extends BaseAgent<TestReportAgentInput> {
     await writeTextFile(markdownFile, markdown);
     await writeTextFile(htmlFile, html);
     await writeTextFile(defectsFile, defectsMarkdown);
-    await writeJsonFile(coverageFile, validated.coverage);
-    await writeJsonFile(unexecutedFile, { projectId: validated.projectId, taskId: validated.taskId, generatedAt: validated.generatedAt, unexecuted: validated.unexecuted });
+    const coverageAnalysis = validateAgainstSchema<Record<string, unknown>>(
+      "coverage-analysis.schema.json",
+      validated.coverage,
+      "coverage-analysis.json"
+    );
+    const unexecutedData = validateAgainstSchema<Record<string, unknown>>(
+      "unexecuted.schema.json",
+      {
+        projectId: validated.projectId,
+        taskId: validated.taskId,
+        generatedAt: validated.generatedAt,
+        unexecuted: validated.unexecuted
+      },
+      "unexecuted.json"
+    );
+    await writeJsonFile(coverageFile, coverageAnalysis);
+    await writeJsonFile(unexecutedFile, unexecutedData);
 
     // Reuse the tester-bak compatible report workspace when a reports root is requested.
     let reportsRoundDir: string | undefined;
@@ -300,6 +320,28 @@ export class TestReportAgent extends BaseAgent<TestReportAgentInput> {
       nextAction: null,
       metrics
     };
+  }
+}
+
+async function loadArtifactTolerant<T>(
+  filePath: string,
+  schemaFile: string,
+  label: string,
+  warnings: string[]
+): Promise<T> {
+  const absolute = path.resolve(filePath);
+  let raw: unknown;
+  try {
+    raw = await readJsonFile(absolute);
+  } catch (cause) {
+    throw new AgentInputError(`无法读取 ${label}（${absolute}）：${cause instanceof Error ? cause.message : String(cause)}`);
+  }
+  try {
+    return validateAgainstSchema<T>(schemaFile, raw, label);
+  } catch (cause) {
+    const errors = cause instanceof Error ? (cause as { errors?: string[] }).errors ?? [cause.message] : [String(cause)];
+    warnings.push(`历史产物 ${label} 未通过文件级 Schema 校验（已按兼容模式读取）：${errors.slice(0, 3).join("; ")}`);
+    return raw as T;
   }
 }
 

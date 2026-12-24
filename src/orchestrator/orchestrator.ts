@@ -5,8 +5,17 @@ import type { AIProvider } from "../ai/types.js";
 import { createAgentInstances, type AgentInstances } from "../agents/index.js";
 import { AgentRegistry } from "../agents/base/agent-registry.js";
 import { createAgentContext, type AgentContext } from "../agents/base/agent-context.js";
-import { ensureDir, readJsonFile, tryReadJsonFile } from "../agents/base/io.js";
-import type { AgentLogEvent, AgentResult, AgentTask, AgentType, StageName, TraceabilityEntry } from "../agents/base/types.js";
+import { ensureDir, readJsonFile, tryReadJsonFile, writeJsonFile } from "../agents/base/io.js";
+import { validateAgainstSchema } from "../agents/base/schema-validator.js";
+import type {
+  AgentArtifactRef,
+  AgentLogEvent,
+  AgentResult,
+  AgentTask,
+  AgentType,
+  StageName,
+  TraceabilityEntry
+} from "../agents/base/types.js";
 import { uniqueStrings } from "../agents/base/text.js";
 import type { PageExplorationAgentInput } from "../agents/page-exploration/types.js";
 import type { ExploreStageOptions } from "../agents/page-exploration/types.js";
@@ -601,7 +610,13 @@ export class AgentOrchestrator {
           if (!retestRequest && (await pathExists(path.join(qualityDir, "retest-request.json")))) {
             retestRequest = await tryReadJsonFile<RetestRequest>(path.join(qualityDir, "retest-request.json"));
           }
-          const retestRequested = assessment?.retestRequested === true || outcome.nextAction === "test_design";
+          // quality-assessment.json#retestRequested is the single source of truth.
+          // outcome.nextAction stays as a one-version compatibility fallback for
+          // historical assessments that do not carry the flag.
+          const retestRequested =
+            assessment !== undefined && typeof assessment.retestRequested === "boolean"
+              ? assessment.retestRequested === true
+              : outcome.nextAction === "test_design";
           const decision = decideRetest({
             round,
             retestRounds: state.retestRounds,
@@ -732,6 +747,7 @@ export class AgentOrchestrator {
         agent: this.agents.requirement_analysis,
         input,
         inputRefs: [state.requirementFile.replace(/\\/g, "/")],
+        artifactRefs: [{ name: "requirement", ref: state.requirementFile.replace(/\\/g, "/"), note: "需求输入文件" }],
         ...args
       });
     }
@@ -772,14 +788,23 @@ export class AgentOrchestrator {
         ...(Object.keys(exploreOptions).length > 0 ? { exploreOptions } : {})
       };
       const inputRefs: string[] = [];
-      if (state.projectUrl) inputRefs.push(state.projectUrl);
-      if (state.featureMapFile) inputRefs.push(state.featureMapFile.replace(/\\/g, "/"));
+      const artifactRefs: AgentArtifactRef[] = [];
+      if (state.projectUrl) {
+        inputRefs.push(state.projectUrl);
+        artifactRefs.push({ name: "projectUrl", ref: state.projectUrl });
+      }
+      if (state.featureMapFile) {
+        const featureMapRef = state.featureMapFile.replace(/\\/g, "/");
+        inputRefs.push(featureMapRef);
+        artifactRefs.push({ name: "featureMap", ref: featureMapRef, note: "已有功能图输入" });
+      }
       return this.invokeAgent({
         stage,
         agentType: "page_exploration",
         agent: this.agents.page_exploration,
         input,
         inputRefs,
+        artifactRefs,
         ...args
       });
     }
@@ -821,12 +846,26 @@ export class AgentOrchestrator {
         ...(previousScenariosFile !== undefined ? [toRef(paths.taskDir, previousScenariosFile)] : []),
         ...(previousCasesFile !== undefined ? [toRef(paths.taskDir, previousCasesFile)] : [])
       ];
+      const artifactRefs: AgentArtifactRef[] = [
+        { name: "requirements", ref: toRef(paths.taskDir, requirementsFile), schema: "requirement-analysis.schema.json" },
+        { name: "exploration", ref: toRef(paths.taskDir, explorationFile), schema: "page-exploration.schema.json" },
+        ...(retestRequestFile !== undefined
+          ? [{ name: "retestRequest", ref: toRef(paths.taskDir, retestRequestFile), schema: "retest-request.schema.json" }]
+          : []),
+        ...(previousScenariosFile !== undefined
+          ? [{ name: "previousScenarios", ref: toRef(paths.taskDir, previousScenariosFile), schema: "test-scenarios.schema.json" }]
+          : []),
+        ...(previousCasesFile !== undefined
+          ? [{ name: "previousCases", ref: toRef(paths.taskDir, previousCasesFile), schema: "test-cases.schema.json" }]
+          : [])
+      ];
       return this.invokeAgent({
         stage,
         agentType: "test_design",
         agent: this.agents.test_design,
         input,
         inputRefs,
+        artifactRefs,
         maxCases: state.budgets.maxCasesPerTask,
         ...(previousRound !== undefined ? { previousRoundDir: paths.roundDir(previousRound) } : {}),
         ...args
@@ -894,6 +933,18 @@ export class AgentOrchestrator {
         agent: this.agents.test_execution,
         input,
         inputRefs,
+        artifactRefs: [
+          { name: "cases", ref: toRef(paths.taskDir, casesFile), schema: "test-cases.schema.json" },
+          ...(previousExecutionFile !== undefined
+            ? [
+                {
+                  name: "previousExecution",
+                  ref: toRef(paths.taskDir, previousExecutionFile),
+                  schema: "execution-summary.schema.json"
+                }
+              ]
+            : [])
+        ],
         ...args
       });
     }
@@ -947,12 +998,44 @@ export class AgentOrchestrator {
         toRef(paths.taskDir, executionFile),
         ...(previousRetestRequestFile !== undefined ? [toRef(paths.taskDir, previousRetestRequestFile)] : [])
       ];
+      const artifactRefs: AgentArtifactRef[] = [
+        { name: "requirements", ref: toRef(paths.taskDir, requirementsFile), schema: "requirement-analysis.schema.json" },
+        { name: "exploration", ref: toRef(paths.taskDir, explorationFile), schema: "page-exploration.schema.json" },
+        { name: "scenarios", ref: toRef(paths.taskDir, scenariosFile), schema: "test-scenarios.schema.json" },
+        { name: "cases", ref: toRef(paths.taskDir, casesFile), schema: "test-cases.schema.json" },
+        { name: "execution", ref: toRef(paths.taskDir, executionFile), schema: "execution-summary.schema.json" },
+        ...(await pathExists(coverageFile)
+          ? [{ name: "designCoverage", ref: toRef(paths.taskDir, coverageFile), schema: "test-design-coverage.schema.json" }]
+          : []),
+        ...(await pathExists(gapsFile)
+          ? [{ name: "designGaps", ref: toRef(paths.taskDir, gapsFile), schema: "design-gaps.schema.json" }]
+          : []),
+        ...(previousQualityFile !== undefined
+          ? [
+              {
+                name: "previousQuality",
+                ref: toRef(paths.taskDir, previousQualityFile),
+                schema: "quality-assessment.schema.json"
+              }
+            ]
+          : []),
+        ...(previousRetestRequestFile !== undefined
+          ? [
+              {
+                name: "previousRetestRequest",
+                ref: toRef(paths.taskDir, previousRetestRequestFile),
+                schema: "retest-request.schema.json"
+              }
+            ]
+          : [])
+      ];
       return this.invokeAgent({
         stage,
         agentType: "quality_assessment",
         agent: this.agents.quality_assessment,
         input,
         inputRefs,
+        artifactRefs,
         ...args
       });
     }
@@ -1039,6 +1122,51 @@ export class AgentOrchestrator {
       env: inputs.environment ?? "test",
       ...(state.projectUrl !== undefined ? { projectUrl: state.projectUrl } : {})
     };
+    const reportArtifactRefs: AgentArtifactRef[] = [
+      { name: "requirements", ref: toRef(paths.taskDir, requirementsFile), schema: "requirement-analysis.schema.json" },
+      { name: "exploration", ref: toRef(paths.taskDir, explorationFile), schema: "page-exploration.schema.json" },
+      {
+        name: "scenarios",
+        ref: toRef(paths.taskDir, path.join(designDir, "test-scenarios.json")),
+        schema: "test-scenarios.schema.json"
+      },
+      {
+        name: "cases",
+        ref: toRef(paths.taskDir, path.join(designDir, "test-cases.json")),
+        schema: "test-cases.schema.json"
+      },
+      {
+        name: "execution",
+        ref: toRef(paths.taskDir, path.join(executionDir, "execution-summary.json")),
+        schema: "execution-summary.schema.json"
+      },
+      {
+        name: "quality",
+        ref: toRef(paths.taskDir, path.join(qualityDir, "quality-assessment.json")),
+        schema: "quality-assessment.schema.json"
+      },
+      ...(input.coverageFile !== undefined
+        ? [
+            {
+              name: "designCoverage",
+              ref: toRef(paths.taskDir, input.coverageFile),
+              schema: "test-design-coverage.schema.json"
+            }
+          ]
+        : []),
+      ...(input.gapsFile !== undefined
+        ? [{ name: "designGaps", ref: toRef(paths.taskDir, input.gapsFile), schema: "design-gaps.schema.json" }]
+        : []),
+      ...(input.retestRequestFile !== undefined
+        ? [
+            {
+              name: "retestRequest",
+              ref: toRef(paths.taskDir, input.retestRequestFile),
+              schema: "retest-request.schema.json"
+            }
+          ]
+        : [])
+    ];
     return this.invokeAgent({
       stage,
       agentType: "test_report",
@@ -1052,6 +1180,7 @@ export class AgentOrchestrator {
         toRef(paths.taskDir, path.join(executionDir, "execution-summary.json")),
         toRef(paths.taskDir, path.join(qualityDir, "quality-assessment.json"))
       ],
+      artifactRefs: reportArtifactRefs,
       ...args
     });
   }
@@ -1119,11 +1248,21 @@ export class AgentOrchestrator {
       scenarios: scenariosFileData.scenarios ?? [],
       exclusions: scenariosFileData.exclusions ?? [],
       cases: casesFileData.cases ?? [],
-      caseScenarioMap: casesFileData.caseScenarioMap ?? {}
+      caseScenarioMap: casesFileData.caseScenarioMap ?? {},
+      ...(storedCoverage?.selfCheck?.budgetTruncated !== undefined
+        ? { budgetTruncated: storedCoverage.selfCheck.budgetTruncated }
+        : {}),
+      ...(storedCoverage?.selfCheck?.controlMatchingDisclosures !== undefined
+        ? { controlMatchingDisclosures: storedCoverage.selfCheck.controlMatchingDisclosures }
+        : {})
     });
     const gate = regenerated.coverage.gate;
     const storedGatePassed = storedCoverage?.gate?.passed;
     const matchesStoredGate = storedGatePassed === undefined ? true : storedGatePassed === gate.passed;
+    const statsMatch =
+      storedCoverage?.stats === undefined
+        ? true
+        : JSON.stringify(storedCoverage.stats) === JSON.stringify(regenerated.coverage.stats);
     const gateDir = paths.stageDir(round, "DESIGN_GATE");
     await ensureDir(gateDir);
     const gateResultFile = path.join(gateDir, "design-gate-result.json");
@@ -1138,6 +1277,7 @@ export class AgentOrchestrator {
       disclosures: gate.disclosures,
       storedGatePassed: storedGatePassed ?? null,
       matchesStoredGate,
+      statsMatch,
       stats: regenerated.coverage.stats as unknown as Record<string, unknown>,
       gaps: regenerated.gaps.gaps.map((gap) => ({
         gapId: gap.gapId,
@@ -1148,31 +1288,44 @@ export class AgentOrchestrator {
       })),
       unsupportedCapabilities: regenerated.gaps.unsupportedCapabilities.map((item) => item.capabilityId)
     };
-    const { writeJsonFile } = await import("../agents/base/io.js");
-    await writeJsonFile(gateResultFile, gateResult);
+    try {
+      const validatedGateResult = validateAgainstSchema<Record<string, unknown>>(
+        "design-gate-result.schema.json",
+        gateResult,
+        "design-gate-result.json"
+      );
+      await writeJsonFile(gateResultFile, validatedGateResult);
+    } catch (cause) {
+      return failedOutcome(`设计门禁结果校验失败：${errorMessageOf(cause)}`);
+    }
     const artifacts = [toRef(paths.taskDir, gateResultFile)];
     for (const file of [coverageFile, gapsFile]) {
       if (await pathExists(file)) artifacts.push(toRef(paths.taskDir, file));
     }
     if (!gate.passed) {
+      const warnings = matchesStoredGate ? [] : ["设计门禁重新评估结果与测试设计阶段记录不一致，已按重新评估结果阻断"];
+      if (!statsMatch) warnings.push("设计门禁重新评估统计与测试设计阶段记录不一致");
       return {
         status: "blocked",
         summary: `设计门禁未通过（第 ${round} 轮）：${gate.blockers.length} 项阻断`,
         artifacts,
-        warnings: matchesStoredGate ? [] : ["设计门禁重新评估结果与测试设计阶段记录不一致，已按重新评估结果阻断"],
+        warnings,
         unknowns: gate.blockers,
         nextAction: null
       };
     }
+    const warnings: string[] = [];
+    if (regenerated.gaps.unsupportedCapabilities.length > 0) {
+      warnings.push(`存在 ${regenerated.gaps.unsupportedCapabilities.length} 项 DSL 能力缺口，相关场景已标记为不可自动执行`);
+    }
+    if (!statsMatch) warnings.push("设计门禁重新评估统计与测试设计阶段记录不一致（已记录到 design-gate-result.json）");
     return {
       status: "completed",
       summary: `设计门禁通过（第 ${round} 轮）：${regenerated.coverage.stats.features} 个功能，${regenerated.coverage.stats.cases} 条用例，${
         regenerated.gaps.unsupportedCapabilities.length
       } 项 DSL 能力缺口`,
       artifacts,
-      warnings: regenerated.gaps.unsupportedCapabilities.length > 0
-        ? [`存在 ${regenerated.gaps.unsupportedCapabilities.length} 项 DSL 能力缺口，相关场景已标记为不可自动执行`]
-        : [],
+      warnings,
       unknowns: [],
       nextAction: "test_execution"
     };
@@ -1184,6 +1337,7 @@ export class AgentOrchestrator {
     agent: { agentType: AgentType; run(input: I, context: AgentContext): Promise<AgentResult> };
     input: I;
     inputRefs: string[];
+    artifactRefs?: AgentArtifactRef[];
     state: WorkflowState;
     paths: TaskPaths;
     store: WorkflowStore;
@@ -1210,6 +1364,9 @@ export class AgentOrchestrator {
       stage,
       inputRefs: args.inputRefs,
       outputRef: null,
+      ...(args.artifactRefs !== undefined && args.artifactRefs.length > 0
+        ? { artifactRefs: args.artifactRefs }
+        : {}),
       status: "running",
       priority: "P2",
       createdAt,

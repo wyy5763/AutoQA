@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { readJsonFile } from "../base/io.js";
 import type { TestCase, TestResult } from "../../core/types.js";
 import { loadKnowledge, type EvidenceRequirements } from "../../knowledge/index.js";
+import { CURRENT_DSL_LABEL } from "../../knowledge/dsl-capabilities.js";
 import { buildDefectFromFailure, pageSignalDefect, severityForPriority } from "./defect-analyzer.js";
 import type {
   AutomationIssue,
@@ -292,7 +293,7 @@ export function reviewResults(context: ReviewContext): ReviewOutcome {
             issueId: nextIssueId(),
             category: "weak_assertion_pass",
             title: `用例「${record.title}」仅通过页面结构断言，业务结果未验证`,
-            description: `断言类型仅包含结构断言（${assertionTypes.join("、") || "onlyStructuralAssertions"}），无法证明业务结果正确；需补充 DSL v0.4 业务结果断言（form-value/attribute/network-status/response-field/text）或人工验证`,
+            description: `断言类型仅包含结构断言（${assertionTypes.join("、") || "onlyStructuralAssertions"}），无法证明业务结果正确；需补充 ${CURRENT_DSL_LABEL} 业务结果断言（form-value/attribute/network-status/response-field/text）或人工验证`,
             caseId: record.caseId,
             runId: record.runId,
             falsePositiveRisk: true
@@ -309,7 +310,7 @@ export function reviewResults(context: ReviewContext): ReviewOutcome {
             closable: true,
             requiresBusinessAssertion: true,
             suggestedAction:
-              "为用例补充 DSL v0.4 业务结果断言（form-value/attribute/network-status/response-field/text）或人工验证业务结果",
+              `为用例补充 ${CURRENT_DSL_LABEL} 业务结果断言（form-value/attribute/network-status/response-field/text）或人工验证业务结果`,
             ...riskMetadata(record)
           };
           const message = `用例 ${record.caseId} 仅通过页面结构断言，业务结果未验证`;

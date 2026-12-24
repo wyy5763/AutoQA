@@ -42,6 +42,7 @@ export interface AgentTask {
   stage: WorkflowStage;
   inputRefs: string[];
   outputRef: string | null;
+  artifactRefs?: AgentArtifactRef[];
   status: AgentTaskStatus;
   priority: Priority;
   createdAt: string;
@@ -49,9 +50,23 @@ export interface AgentTask {
   agentRunId?: string;
 }
 
+export interface AgentResultBlocker {
+  code: string;
+  message: string;
+  missingInputs?: string[];
+}
+
+export interface AgentArtifactRef {
+  name: string;
+  ref: string;
+  schema?: string;
+  note?: string;
+}
+
 export interface TraceabilityEntry {
   artifact: string;
   sourceRefs?: string[];
+  evidenceRefs?: string[];
   note?: string;
   aiUsed?: boolean;
   model?: string;
@@ -71,6 +86,8 @@ export interface AgentResult {
   outputRefs?: string[];
   warnings: string[];
   unknowns: string[];
+  blockers?: AgentResultBlocker[];
+  evidenceRefs?: string[];
   nextAction: string | null;
   traceability: TraceabilityEntry[];
   createdAt?: string;

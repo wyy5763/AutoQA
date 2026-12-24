@@ -17,9 +17,11 @@ import { uniqueStrings } from "../base/text.js";
 import { buildCase, makeCaseId } from "./case-generator.js";
 import { evaluateDesignGate } from "./coverage-gate.js";
 import { buildTestDesignSuggestionPrompt } from "./prompt.js";
+import { CURRENT_DSL_LABEL } from "../../knowledge/dsl-capabilities.js";
 import { generateScenarios, type AiTestDesignSuggestion } from "./scenario-generator.js";
 import { featurePageMap, findFeature, flattenFeatures } from "./rule-engine.js";
 import type {
+  DesignGapsFile,
   PageExploration,
   RequirementAnalysis,
   RetestRequest,
@@ -27,6 +29,7 @@ import type {
   TestCasesFile,
   TestDesignAgentInput,
   TestDesignAgentOutput,
+  TestDesignCoverageFile,
   TestScenario,
   TestScenariosFile
 } from "./types.js";
@@ -41,7 +44,10 @@ export class TestDesignAgent extends BaseAgent<TestDesignAgentInput> {
     trace: TraceabilityEntry[]
   ): Promise<AgentExecutionOutcome> {
     if (!input.requirementsFile || !input.explorationFile) {
-      throw new AgentInputError("测试设计需要 requirementsFile 与 explorationFile");
+      const missing: string[] = [];
+      if (!input.requirementsFile) missing.push("requirementsFile");
+      if (!input.explorationFile) missing.push("explorationFile");
+      throw new AgentInputError("测试设计需要 requirementsFile 与 explorationFile", { missingInputs: missing });
     }
     throwIfAborted(context.signal);
     await ensureDir(context.artifactsDir);
@@ -215,11 +221,12 @@ export class TestDesignAgent extends BaseAgent<TestDesignAgentInput> {
         feature: flat.feature,
         requirement: flat.requirement,
         ...(page !== undefined ? { page } : {}),
-        ...(input.uploadFixturePaths !== undefined ? { uploadFixturePaths: input.uploadFixturePaths } : {})
+        ...(input.uploadFixturePaths !== undefined ? { uploadFixturePaths: input.uploadFixturePaths } : {}),
+        ...(scenario.requiresBusinessAssertion === true ? { requiresBusinessAssertion: true } : {})
       });
       if (!built.testCase) {
         scenario.automatable = false;
-        scenario.unsupportedReason = built.unsupportedReason ?? "当前 DSL v0.4 不支持该场景自动执行";
+        scenario.unsupportedReason = built.unsupportedReason ?? `当前 ${CURRENT_DSL_LABEL} 不支持该场景自动执行`;
         delete scenario.caseId;
         continue;
       }
@@ -228,7 +235,7 @@ export class TestDesignAgent extends BaseAgent<TestDesignAgentInput> {
         validated = validateTestCase(built.testCase, caseId);
       } catch (cause) {
         scenario.automatable = false;
-        scenario.unsupportedReason = `生成的用例未通过 DSL v0.4 校验：${errorMessage(cause)}`;
+        scenario.unsupportedReason = `生成的用例未通过 ${CURRENT_DSL_LABEL} 校验：${errorMessage(cause)}`;
         delete scenario.caseId;
         warnings.push(`场景 ${scenario.scenarioId} 生成的用例 ${caseId} 未通过 DSL 校验，已标记为不可自动执行`);
         continue;
@@ -307,10 +314,30 @@ export class TestDesignAgent extends BaseAgent<TestDesignAgentInput> {
     const casesPath = path.join(context.artifactsDir, "test-cases.json");
     const coveragePath = path.join(context.artifactsDir, "test-design-coverage.json");
     const gapsPath = path.join(context.artifactsDir, "design-gaps.json");
-    await writeJsonFile(scenariosPath, scenariosFileData);
-    await writeJsonFile(casesPath, casesFileData);
-    await writeJsonFile(coveragePath, evaluation.coverage);
-    await writeJsonFile(gapsPath, evaluation.gaps);
+    const validatedScenariosFile = validateAgainstSchema<TestScenariosFile>(
+      "test-scenarios.schema.json",
+      scenariosFileData,
+      "test-scenarios.json"
+    );
+    const validatedCasesFile = validateAgainstSchema<TestCasesFile>(
+      "test-cases.schema.json",
+      casesFileData,
+      "test-cases.json"
+    );
+    const validatedCoverage = validateAgainstSchema<TestDesignCoverageFile>(
+      "test-design-coverage.schema.json",
+      evaluation.coverage,
+      "test-design-coverage.json"
+    );
+    const validatedGaps = validateAgainstSchema<DesignGapsFile>(
+      "design-gaps.schema.json",
+      evaluation.gaps,
+      "design-gaps.json"
+    );
+    await writeJsonFile(scenariosPath, validatedScenariosFile);
+    await writeJsonFile(casesPath, validatedCasesFile);
+    await writeJsonFile(coveragePath, validatedCoverage);
+    await writeJsonFile(gapsPath, validatedGaps);
 
     const reqRef = input.requirementsFile.replace(/\\/g, "/");
     const expRef = input.explorationFile.replace(/\\/g, "/");
@@ -332,21 +359,20 @@ export class TestDesignAgent extends BaseAgent<TestDesignAgentInput> {
     if (!gate.passed) {
       unknowns.push(...gate.blockers);
     }
-    if (retestRequest) {
-      const unaddressed = scenarios.filter((scenario) => scenario.source !== "retest").length === 0;
-      if (unaddressed && retestRequest.gaps.length > 0) {
-        warnings.push(`补测请求 ${retestRequest.requestId} 的场景生成后未匹配到可补充缺口，请检查缺口对应功能点`);
-      }
+    if (retestRequest && retestRequest.gaps.length > 0 && generated.stats.retestScenariosAdded === 0) {
+      warnings.push(
+        `补测请求 ${retestRequest.requestId} 的 ${retestRequest.gaps.length} 项缺口未新增场景（对应维度已有场景/排除项、路由为重新执行/人工，或缺口已覆盖），详见补测消费告警`
+      );
     }
     const output: TestDesignAgentOutput = {
       scenariosFile: scenariosPath,
       casesFile: casesPath,
       coverageFile: coveragePath,
       gapsFile: gapsPath,
-      scenarios: scenariosFileData,
-      cases: casesFileData,
-      coverage: evaluation.coverage,
-      gaps: evaluation.gaps
+      scenarios: validatedScenariosFile,
+      cases: validatedCasesFile,
+      coverage: validatedCoverage,
+      gaps: validatedGaps
     };
     const metrics = {
       round: context.round,

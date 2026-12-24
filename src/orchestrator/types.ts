@@ -44,6 +44,22 @@ export interface StageState {
 }
 
 /**
+ * Persisted runtime statistics (schemas/workflow-state.schema.json#stats).
+ * Known fields are declared explicitly; the index signature keeps forward
+ * compatibility with additional custom counters.
+ */
+export interface WorkflowStats {
+  totalRunMs?: number;
+  aiCalls?: number;
+  requiresApproval?: string[];
+  environmentMismatch?: Record<string, unknown>;
+  inputWarnings?: string[];
+  retestBudgetExhausted?: Record<string, unknown>;
+  failedAt?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+/**
  * Persisted workflow state (schemas/workflow-state.schema.json).
  * Secrets (env / tokens / passwords) are never written to this file.
  */
@@ -61,7 +77,7 @@ export interface WorkflowState {
   retestRounds: number;
   retestHistory: Array<Record<string, unknown>>;
   budgets: WorkflowBudgets;
-  stats: Record<string, unknown>;
+  stats: WorkflowStats;
   inputs: Record<string, unknown>;
   error?: string;
   createdAt: string;

@@ -66,6 +66,15 @@ export interface ExecutionCounts {
   reused: number;
 }
 
+export interface ApprovalRequest {
+  caseId: string;
+  risk: "caution" | "destructive";
+  title: string;
+  /** Never contains step values / secrets; action and target only. */
+  stepsSummary: string;
+  approvalId: string;
+}
+
 export interface ExecutionSummaryFile {
   schemaVersion: 1;
   projectId: string;
@@ -79,6 +88,7 @@ export interface ExecutionSummaryFile {
   environmentMetadata?: EnvironmentMetadata;
   counts: ExecutionCounts;
   requiresApproval: string[];
+  approvalRequests?: ApprovalRequest[];
   results: ExecutionCaseResultRecord[];
   warnings: string[];
   unknowns: string[];

@@ -1,6 +1,7 @@
 import type { Priority } from "../base/types.js";
 import type { TestCycle, TestDimension } from "../../knowledge/index.js";
 import { loadKnowledge } from "../../knowledge/index.js";
+import { CURRENT_DSL_LABEL } from "../../knowledge/dsl-capabilities.js";
 import { normalizeText, padNumber, uniqueStrings } from "../base/text.js";
 import { decideAutomatable } from "./case-generator.js";
 import {
@@ -132,6 +133,8 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
     /** Explicit unsupported decision from knowledge templates. */
     automatable?: boolean;
     unsupportedReason?: string;
+    /** Retest gap requires business-level assertions on the generated case. */
+    requiresBusinessAssertion?: boolean;
     preferPage?: boolean;
     countAs?: "normal" | "ai" | "retest";
   }
@@ -146,7 +149,7 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
     let unsupportedReason: string | undefined;
     if (item.automatable === false) {
       automatable = false;
-      unsupportedReason = item.unsupportedReason ?? "当前 DSL v0.4 不支持该场景自动执行";
+      unsupportedReason = item.unsupportedReason ?? `当前 ${CURRENT_DSL_LABEL} 不支持该场景自动执行`;
     } else {
       const decision = decideAutomatable({
         dimension: item.dimension,
@@ -180,6 +183,7 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
     if (item.stepsText && item.stepsText.length > 0) scenario.stepsText = [...item.stepsText];
     if (item.expectedResults && item.expectedResults.length > 0) scenario.expectedResults = [...item.expectedResults];
     if (unsupportedReason !== undefined) scenario.unsupportedReason = unsupportedReason;
+    if (item.requiresBusinessAssertion === true) scenario.requiresBusinessAssertion = true;
     scenarios.push(scenario);
     existingScenarioKeys.add(key);
     if (item.countAs === "ai") aiScenariosAdded += 1;
@@ -196,8 +200,31 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
         warnings.push(`补测请求 ${input.retestRequest.requestId} 引用了不存在的功能点 ${gap.featureId}，已忽略该缺口`);
         continue;
       }
-      const dimension: TestDimension = gap.category === "execution" ? "functional" : gap.category;
-      if (hasScenario(gap.featureId, dimension) || hasExclusion(gap.featureId, dimension)) {
+      const route =
+        gap.route !== undefined
+          ? gap.route
+          : gap.requiresBusinessAssertion === true
+            ? "assertion_upgrade"
+            : "design";
+      if (route === "reexecute" || route === "manual") {
+        warnings.push(
+          `补测请求 ${input.retestRequest.requestId} 的缺口「${gap.missingScenario}」路由为 ${route}，需重新执行或人工处理，不在测试设计阶段生成新场景`
+        );
+        continue;
+      }
+      const dimension: TestDimension =
+        gap.category === "execution" ? gap.sourceDimension ?? "functional" : gap.category;
+      const assertionUpgrade = route === "assertion_upgrade" || gap.requiresBusinessAssertion === true;
+      if (!assertionUpgrade && (hasScenario(gap.featureId, dimension) || hasExclusion(gap.featureId, dimension))) {
+        warnings.push(
+          `补测请求 ${input.retestRequest.requestId} 的缺口「${gap.missingScenario}」对应功能点 ${gap.featureId} 的 ${dimension} 维度已有场景或排除项，未重复生成场景`
+        );
+        continue;
+      }
+      if (assertionUpgrade && hasExclusion(gap.featureId, dimension)) {
+        warnings.push(
+          `补测请求 ${input.retestRequest.requestId} 的缺口「${gap.missingScenario}」对应功能点 ${gap.featureId} 的 ${dimension} 维度已有排除项，无法生成断言增强场景`
+        );
         continue;
       }
       const page = featurePages.get(gap.featureId);
@@ -217,6 +244,7 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
         source: "retest",
         sourceRefs: [`retest:${input.retestRequest.requestId}`],
         expectedResults: [`${gap.missingScenario} 符合预期`],
+        ...(assertionUpgrade ? { requiresBusinessAssertion: true } : {}),
         countAs: "retest"
       });
     }
@@ -518,7 +546,7 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
         ...(suggestion.preconditions !== undefined ? { preconditions: suggestion.preconditions } : {}),
         ...(suggestion.stepsText !== undefined ? { stepsText: suggestion.stepsText } : {}),
         ...(suggestion.expectedResults.length > 0 ? { expectedResults: suggestion.expectedResults } : {}),
-        source: "knowledge",
+        source: "ai",
         sourceRefs: ["ai:test-design"],
         countAs: "ai"
       });

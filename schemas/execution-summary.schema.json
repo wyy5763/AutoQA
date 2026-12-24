@@ -1,0 +1,110 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://autoqa.local/schemas/execution-summary.schema.json",
+  "title": "AutoQA P7 Execution Summary",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "projectId",
+    "taskId",
+    "round",
+    "generatedAt",
+    "environment",
+    "counts",
+    "requiresApproval",
+    "results",
+    "warnings",
+    "unknowns"
+  ],
+  "definitions": {
+    "record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["caseId", "runId", "status", "environment"],
+      "properties": {
+        "caseId": { "type": "string", "minLength": 1 },
+        "caseVersion": { "type": "string" },
+        "environmentFingerprint": { "type": "string" },
+        "title": { "type": "string" },
+        "priority": { "enum": ["P0", "P1", "P2", "P3"] },
+        "risk": { "enum": ["safe", "caution", "destructive"] },
+        "scenarioId": { "type": "string" },
+        "runId": { "type": "string", "minLength": 1 },
+        "status": { "enum": ["passed", "failed", "blocked", "skipped"] },
+        "environment": { "type": "string" },
+        "startedAt": { "type": "string" },
+        "finishedAt": { "type": "string" },
+        "durationMs": { "type": "number", "minimum": 0 },
+        "evidenceCount": { "type": "integer", "minimum": 0 },
+        "assertionCount": { "type": "integer", "minimum": 0 },
+        "failedAssertionCount": { "type": "integer", "minimum": 0 },
+        "diagnosisCategory": { "type": "string" },
+        "error": { "type": "string" },
+        "resultPath": { "type": "string" },
+        "evidenceIndexPath": { "type": "string" },
+        "eventsPath": { "type": "string" },
+        "evidencePaths": { "type": "array", "items": { "type": "string" } },
+        "blockedByApproval": { "type": "boolean" },
+        "blockedStage": { "enum": ["risk", "secrets", "dsl"] },
+        "reused": { "type": "boolean" },
+        "reusedFromRound": { "type": "integer", "minimum": 1 }
+      }
+    }
+  },
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "projectId": { "type": "string", "minLength": 1 },
+    "taskId": { "type": "string", "minLength": 1 },
+    "round": { "type": "integer", "minimum": 1 },
+    "generatedAt": { "type": "string" },
+    "environment": { "type": "string", "minLength": 1 },
+    "baseUrl": { "type": "string" },
+    "environmentFingerprint": { "type": "string" },
+    "environmentMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["environment", "baseUrl"],
+      "properties": {
+        "environment": { "type": "string" },
+        "baseUrl": { "type": ["string", "null"] },
+        "runtimeName": { "type": "string" },
+        "runtimeVersion": { "type": "string" }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["total", "passed", "failed", "blocked", "skipped", "executed", "reused"],
+      "properties": {
+        "total": { "type": "integer", "minimum": 0 },
+        "passed": { "type": "integer", "minimum": 0 },
+        "failed": { "type": "integer", "minimum": 0 },
+        "blocked": { "type": "integer", "minimum": 0 },
+        "skipped": { "type": "integer", "minimum": 0 },
+        "executed": { "type": "integer", "minimum": 0 },
+        "reused": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "requiresApproval": { "type": "array", "items": { "type": "string" } },
+    "approvalRequests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["caseId", "risk", "title", "stepsSummary", "approvalId"],
+        "properties": {
+          "caseId": { "type": "string", "minLength": 1 },
+          "risk": { "enum": ["caution", "destructive"] },
+          "title": { "type": "string" },
+          "stepsSummary": { "type": "string" },
+          "approvalId": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "results": { "type": "array", "items": { "$ref": "#/definitions/record" } },
+    "warnings": { "type": "array", "items": { "type": "string" } },
+    "unknowns": { "type": "array", "items": { "type": "string" } },
+    "cancelled": { "type": "boolean" }
+  }
+}

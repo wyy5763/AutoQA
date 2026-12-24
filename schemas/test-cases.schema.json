@@ -1,0 +1,37 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://autoqa.local/schemas/test-cases.schema.json",
+  "title": "AutoQA P7 Test Cases File",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "projectId", "round", "generatedAt", "cases", "caseScenarioMap"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "projectId": { "type": "string", "minLength": 1 },
+    "round": { "type": "integer", "minimum": 1 },
+    "generatedAt": { "type": "string" },
+    "cases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["id", "title", "project", "environment", "priority", "risk", "steps", "assertions"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "title": { "type": "string" },
+          "project": { "type": "string", "minLength": 1 },
+          "environment": { "type": "string", "minLength": 1 },
+          "priority": { "enum": ["P0", "P1", "P2", "P3"] },
+          "risk": { "enum": ["safe", "caution", "destructive"] },
+          "dslVersion": { "enum": ["0.3", "0.4"] },
+          "steps": { "type": "array" },
+          "assertions": { "type": "array" }
+        }
+      }
+    },
+    "caseScenarioMap": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    }
+  }
+}

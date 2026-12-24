@@ -8,7 +8,8 @@ export const TEST_DESIGN_SYSTEM_PROMPT = `你是 AutoQA 测试设计 Agent（A3�
 3. 安全场景只提出无害探测思路（XSS/注入无害探测、上传/下载安全、权限越权），不得提出真实攻击或破坏性操作；
 4. 每个场景必须给出可验证的 expectedResults；无法自动化的维度在 exclusions 中说明原因；
 5. 不要输出 Test DSL 可执行代码（可执行用例由 AutoQA 确定性代码生成并校验），不要输出真实账号、密码、Token；
-6. 仅输出 JSON：{ "scenarios": [{ "featureId", "dimension", "title", "description", "preconditions": [], "stepsText": [], "expectedResults": [], "priority": "P0|P1|P2|P3", "risk": "safe|caution|destructive" }], "exclusions": [{ "featureId", "dimension", "reason" }], "warnings": [] }。`;
+6. 输入摘要若被截断（出现 [truncated ... chars] 标记），只能基于可见内容提出建议，不得臆测被截断部分；
+7. 仅输出 JSON：{ "scenarios": [{ "featureId", "dimension", "title", "description", "preconditions": [], "stepsText": [], "expectedResults": [], "priority": "P0|P1|P2|P3", "risk": "safe|caution|destructive" }], "exclusions": [{ "featureId", "dimension", "reason" }], "warnings": [] }。`;
 
 export function buildTestDesignSuggestionPrompt(input: {
   featuresSummary: string;

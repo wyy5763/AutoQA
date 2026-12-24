@@ -1,4 +1,5 @@
 import type { AssertionSpec, TestCase, TestStep } from "../../core/types.js";
+import { CURRENT_DSL_LABEL } from "../../knowledge/dsl-capabilities.js";
 import type { TestCycle, TestDimension } from "../../knowledge/index.js";
 import type { ExploredPage, PageElement, RequirementFeature, RequirementModule } from "./types.js";
 import {
@@ -27,6 +28,8 @@ export interface CasePlanInput {
   requirement: RequirementModule;
   page?: ExploredPage;
   uploadFixturePaths?: string[];
+  /** Retest gap asks for a business-level assertion on this case. */
+  requiresBusinessAssertion?: boolean;
 }
 
 type CaseTemplate =
@@ -39,8 +42,8 @@ type CaseTemplate =
   | { kind: "unsupported"; reason: string };
 
 const DELETE_UNSUPPORTED = "删除类功能属于高风险操作，需要风险审批与数据清理策略，默认不生成自动执行用例";
-const DOWNLOAD_UNSUPPORTED = "DSL v0.4 不支持等待下载完成与下载文件校验（需扩展下载断言能力）";
-const SECURITY_UNSUPPORTED = "安全/权限/业务规则类断言（内容安全/XSS、接口业务码、多账号越权）超出 DSL v0.4 能力，需人工或扩展 DSL 后执行";
+const DOWNLOAD_UNSUPPORTED = `${CURRENT_DSL_LABEL} 不支持等待下载完成与下载文件校验（需扩展下载断言能力）`;
+const SECURITY_UNSUPPORTED = `安全/权限/业务规则类断言（内容安全/XSS、接口业务码、多账号越权）超出 ${CURRENT_DSL_LABEL} 能力，需人工或扩展 DSL 后执行`;
 const STRUCTURAL_ONLY_TAG = "onlyStructuralAssertions";
 
 function hasAuthCapability(requirement: RequirementModule, feature: RequirementFeature, page: ExploredPage | undefined): boolean {
@@ -95,7 +98,7 @@ function planTemplate(input: CasePlanInput): CaseTemplate {
       return { kind: "unsupported", reason: DOWNLOAD_UNSUPPORTED };
     }
     if (hasAuthCapability(input.requirement, input.feature, page)) {
-      return { kind: "unsupported", reason: "登录认证用例需要专用测试账号与会话上下文（禁止在用例中写入真实密码），DSL v0.4 暂不支持" };
+      return { kind: "unsupported", reason: `登录认证用例需要专用测试账号与会话上下文（禁止在用例中写入真实密码），${CURRENT_DSL_LABEL} 暂不支持` };
     }
     if (!button) {
       if (hasLowConfidenceControl(buttonMatch)) {
@@ -136,7 +139,7 @@ function planTemplate(input: CasePlanInput): CaseTemplate {
   if (input.dimension === "boundary") {
     const isLongInput = /超长|长度|256/.test(input.title);
     if (!isLongInput) {
-      return { kind: "unsupported", reason: "需求未给出可确定的业务提示文案，DSL v0.4 无法自动生成该边界场景的业务文案断言" };
+      return { kind: "unsupported", reason: `需求未给出可确定的业务提示文案，${CURRENT_DSL_LABEL} 无法自动生成该边界场景的业务文案断言` };
     }
     if (!inputElement || !button) {
       const reasons: string[] = [];
@@ -193,9 +196,9 @@ function planTemplate(input: CasePlanInput): CaseTemplate {
     return { kind: "unsupported", reason: SECURITY_UNSUPPORTED };
   }
   if (input.dimension === "compatibility") {
-    return { kind: "unsupported", reason: "未配置多浏览器/分辨率兼容性执行环境，DSL v0.4 不支持兼容性矩阵" };
+    return { kind: "unsupported", reason: `未配置多浏览器/分辨率兼容性执行环境，${CURRENT_DSL_LABEL} 不支持兼容性矩阵` };
   }
-  return { kind: "unsupported", reason: "当前 DSL v0.4 不支持该场景类型的自动执行" };
+  return { kind: "unsupported", reason: `当前 ${CURRENT_DSL_LABEL} 不支持该场景类型的自动执行` };
 }
 
 export interface CaseDecision {
@@ -252,7 +255,7 @@ export function buildCase(input: BuildCaseInput): { testCase?: TestCase; unsuppo
         pushStep({ action: "click", target: cssTarget(plan.button.selector), description: `点击主操作：${plan.button.label}` });
       }
       assertions = defaultAssertions(page, plan.route);
-      if (plan.input?.selector && isWriteFeature(input.feature)) {
+      if (plan.input?.selector && (isWriteFeature(input.feature) || input.requiresBusinessAssertion === true)) {
         assertions = [
           {
             type: "form-value",
@@ -327,6 +330,17 @@ export function buildCase(input: BuildCaseInput): { testCase?: TestCase; unsuppo
         pushStep({ action: "click", target: cssTarget(plan.button.selector), description: `点击提交：${plan.button.label}` });
       }
       assertions = defaultAssertions(page, plan.route);
+      if (input.requiresBusinessAssertion === true && plan.upload.selector) {
+        assertions = [
+          {
+            type: "form-value",
+            target: cssTarget(plan.upload.selector),
+            expected: fixtureBasename(plan.fixture),
+            mode: "contains"
+          },
+          ...assertions
+        ];
+      }
       break;
     }
     case "visible": {
@@ -362,6 +376,11 @@ export function buildCase(input: BuildCaseInput): { testCase?: TestCase; unsuppo
 
 function isStructuralAssertion(assertion: AssertionSpec): boolean {
   return assertion.type === "visible" || assertion.type === "not-visible" || assertion.type === "count";
+}
+
+function fixtureBasename(fixturePath: string): string {
+  const parts = fixturePath.split(/[\\/]/).filter((item) => item.length > 0);
+  return parts[parts.length - 1] ?? fixturePath;
 }
 
 export function makeCaseId(featureId: string, sequence: number): string {

@@ -13,6 +13,7 @@ P7 的阶段间数据只通过**带版本号的结构化 JSON 文件**传递，�
 | `agentType` | `requirement_analysis \| page_exploration \| test_design \| test_execution \| quality_assessment \| test_report` | 固定六个 Agent |
 | `stage` | `StageName \| "RETEST_REQUIRED" \| "COMPLETED"` | 阶段名 |
 | `inputRefs` | `string[]` | 输入文件引用（相对任务目录或绝对路径/URL） |
+| `artifactRefs` | `Array<{ name, ref, schema?, note? }>?` | 结构化输入产物引用（P7.2-1 新增，与 `inputRefs` 并存；由 Orchestrator `invokeAgent` 按各阶段输入填充，`schema` 指向对应 `schemas/*.schema.json`） |
 | `outputRef` | `string \| null` | 主产物引用；运行中为 `null` |
 | `status` | `pending \| running \| completed \| failed \| blocked \| cancelled \| waiting_approval \| needs_input` | 任务状态 |
 | `priority` | `P0 \| P1 \| P2 \| P3` | 默认 `P2` |
@@ -33,22 +34,24 @@ Orchestrator 在调用 Agent 前写入 `running` 任务，结束后写入带 `ou
 | `outputRefs` | `string[]?` | 其余产物路径 |
 | `warnings` | `string[]` | 警告（AI 降级、预算截断、门禁重评不一致等） |
 | `unknowns` | `string[]` | 未确认项 / 阻断项 |
+| `blockers` | `Array<{ code, message, missingInputs? }>?` | 结构化阻断/失败原因（P7.2-1 新增；`needs_input` 时 `missingInputs` 可直接被上层消费；为空时不写入） |
+| `evidenceRefs` | `string[]?` | 结果引用的证据/执行产物路径（P7.2-1 新增；A4 填充用例结果/证据索引/事件路径，A5 填充执行汇总与用例结果路径；为空时不写入） |
 | `nextAction` | `string \| null` | 建议下一动作（如 `approval_required`、`test_execution`、`test_design`、`test_report`） |
 | `traceability` | `TraceabilityEntry[]` | 来源追踪 |
 | `createdAt` | ISO 时间 | 生成时间 |
 | `metrics` | `object?` | 关键指标（缺陷数、门禁、轮次等） |
 
-`TraceabilityEntry`：`{ artifact, sourceRefs?: string[], note?: string, aiUsed?: boolean, model?: string, agentType?: string, stage?: string }`。AI 建议追踪统一使用 `artifact: "ai-suggestion"` 并带 `agentType/stage/aiUsed/model/note`，不包含 Prompt 原文。
+`TraceabilityEntry`：`{ artifact, sourceRefs?: string[], evidenceRefs?: string[], note?: string, aiUsed?: boolean, model?: string, agentType?: string, stage?: string }`。AI 建议追踪统一使用 `artifact: "ai-suggestion"` 并带 `agentType/stage/aiUsed/model/note`（A5/A6 的 `note` 记录 `promptVersion=<版本>`），不包含 Prompt 原文。
 
 ### 1.3 错误到 AgentResult 的映射（`BaseAgent`）
 
-| 异常 | status | 说明 |
-| --- | --- | --- |
-| `AgentCancelledError` 或 `signal.aborted` | `cancelled` | warning `error: CANCELLED` |
-| `AgentInputError` | `needs_input` | 输入缺失/格式非法/项目不一致 |
-| `AgentValidationError` | `failed` | 输出未通过 Schema 校验 |
-| `AgentError("AGENT_BLOCKED")` | `blocked` | 明确阻断 |
-| 其他异常 | `failed` | `error: <message>` |
+| 异常 | status | `blockers[]`（P7.2-1 新增） | 说明 |
+| --- | --- | --- | --- |
+| `AgentCancelledError` 或 `signal.aborted` | `cancelled` | 无 | warning `error: CANCELLED` |
+| `AgentInputError` | `needs_input` | `{ code: "AGENT_INPUT_INVALID", message, missingInputs? }` | 输入缺失/格式非法/项目不一致 |
+| `AgentValidationError` | `failed` | `{ code: "AGENT_OUTPUT_INVALID", message }` | 输出未通过 Schema 校验 |
+| `AgentError("AGENT_BLOCKED")` | `blocked` | `{ code: "AGENT_BLOCKED", message, missingInputs? }` | 明确阻断 |
+| 其他异常 | `failed` | `{ code: "AGENT_FAILED", message }` | `error: <message>` |
 
 ## 2. 工作流状态与事件
 
@@ -62,6 +65,8 @@ Orchestrator 在调用 Agent 前写入 `running` 任务，结束后写入带 `ou
 - 可选字段：`artifactsDir`、`projectUrl`、`requirementFile`、`featureMapFile`、`retestRounds`、`retestHistory[]`、`budgets`、`stats`、`inputs`、`error`、`startedAt`、`finishedAt`、`approvals[]`
 - `approvals[]`：`{ caseId, approvalId, approvedBy?, approvedAt? }`
 - `inputs` 经 `sanitizeInputs()` 过滤，只包含非敏感任务输入（环境标签、baseUrl、feature、author、origin、reportsRoot、uploadFixturePaths、allowCaution/allowDestructive、ignoreHTTPSErrors、maskSelectors、exploreOptions、dryRun），**绝不包含 env、密码、Token**。
+- `stats` 在 Schema 中显式声明已知字段（`totalRunMs`、`aiCalls`、`requiresApproval`、`environmentMismatch`、`inputWarnings`、`retestBudgetExhausted`、`failedAt`），`additionalProperties: true` 保持扩展兼容（P7.2-1）；`inputs` 同样显式声明上述已知字段。
+- **补测单一事实源**（P7.2-1）：以 `quality-assessment.json#retestRequested` 为唯一事实源；`retest-request.json` 仅在为 `true` 时写入；Orchestrator 仅读该字段决定是否进入 `RETEST_REQUIRED`（历史产物缺失该字段时兼容回退到 `nextAction === "test_design"`，一个版本后移除）。
 
 ### 2.2 事件（`events.jsonl`）
 
@@ -140,7 +145,8 @@ Orchestrator 在调用 Agent 前写入 `running` 任务，结束后写入带 `ou
       "automatable": true,
       "sourceRefs": ["requirement-analysis/...", "page-exploration/..."],
       "cycle": "N/A | P-CYCLE | R-CYCLE | D-CYCLE",
-      "source": "requirement | page | retest | knowledge",
+      "source": "requirement | page | retest | knowledge | ai",
+      "requiresBusinessAssertion": false,
       "caseId": "TC-FEAT-001-01"
     }
   ],
@@ -148,6 +154,7 @@ Orchestrator 在调用 Agent 前写入 `running` 任务，结束后写入带 `ou
 }
 ```
 
+- 文件级 Schema（P7.2-1）：`test-scenarios.json`（`test-scenarios.schema.json`）、`test-cases.json`（`test-cases.schema.json`）、`test-design-coverage.json`（`test-design-coverage.schema.json`，可选 `selfCheck: { budgetTruncated, controlMatchingDisclosures }`）、`design-gaps.json`（`design-gaps.schema.json`）。A3 写文件前必须通过上述 Schema 校验；AI 建议场景 `source: "ai"`、`sourceRefs: ["ai:test-design"]`。
 - `test-cases.json`：`{ schemaVersion, projectId, round, generatedAt, cases: TestCase[], caseScenarioMap: { [caseId]: scenarioId } }`。每个 `TestCase` 必须通过 `validateTestCase()`（Test DSL v0.4，兼容 v0.3；A3 新用例带 `dslVersion: "0.4"`，非 UX 且仅含结构断言的用例带 `onlyStructuralAssertions` 标签）；不支持的场景必须 `automatable: false` + `unsupportedReason`，不得生成伪装可执行用例。
 - `test-design-coverage.json`：`{ schemaVersion, projectId, round, generatedAt, features: FeatureCoverageRow[], gate: { passed, blockers, disclosures }, stats }`；`stats` 含 `features/scenarios/automatableScenarios/nonAutomatableScenarios/cases/exclusions/missingCells/dimensionCoverage/requiredDimensionCoverageRate/scenarioAutomatableRate`。
 - `design-gaps.json`：`{ schemaVersion, projectId, round, generatedAt, gaps: DesignGap[], unsupportedCapabilities: UnsupportedCapability[] }`。
@@ -170,11 +177,14 @@ Orchestrator 不信任 A3 存储的 `gate.passed`，在 `DESIGN_GATE` 阶段重�
   "disclosures": [],
   "storedGatePassed": true,
   "matchesStoredGate": true,
+  "statsMatch": true,
   "stats": {},
   "gaps": [],
   "unsupportedCapabilities": ["CAP-..."]
 }
 ```
+
+`statsMatch`（P7.2-1）表示重新评估的 `stats` 与 A3 `test-design-coverage.json` 记录的 `stats` 是否一致；不一致时写入 warning 并通过门禁 `disclosures` 披露。`design-gate-result.json` 写入前通过 `design-gate-result.schema.json` 校验，校验失败该阶段 `failed`。
 
 未通过时阶段 `blocked`，任务状态 `BLOCKED`，不会进入 `TEST_EXECUTION`。
 
@@ -193,6 +203,9 @@ Orchestrator 不信任 A3 存储的 `gate.passed`，在 `DESIGN_GATE` 阶段重�
   "environmentMetadata": { "environment": "test", "baseUrl": "http://127.0.0.1:4173", "runtimeName": "ego", "runtimeVersion": "0.6.5" },
   "counts": { "total": 5, "passed": 5, "failed": 0, "blocked": 0, "skipped": 0, "executed": 5, "reused": 0 },
   "requiresApproval": [],
+  "approvalRequests": [
+    { "caseId": "TC-FEAT-001-01", "risk": "caution", "title": "...", "stepsSummary": "goto(...) -> fill(css:input#task-name) -> click(css:button#add-task)", "approvalId": "TC-FEAT-001-01-9f1c2d3e" }
+  ],
   "results": [
     {
       "caseId": "TC-FEAT-001-01",
@@ -229,7 +242,7 @@ Orchestrator 不信任 A3 存储的 `gate.passed`，在 `DESIGN_GATE` 阶段重�
 }
 ```
 
-说明：`executed` 统计 `passed + failed` 记录（包含被复用的、已经真实执行过的结果），`reused` 单独标记本轮未重复执行；`requiresApproval` 仅列出已 opt-in 但缺少审批 ID 的用例。`caseVersion` 是 `computeCaseVersion(testCase)`（对用例内容做规范化后的 SHA-256 前 16 位）。`environmentFingerprint` 是 `sha256(JSON({ projectId, environment, baseUrl: normalizeBaseUrl(baseUrl) }))` 的前 16 位（`normalizeBaseUrl` 取 URL origin，空值/非法值归一为 null 或小写原串；`runtimeName/runtimeVersion` 仅写入 `environmentMetadata`，不参与指纹）。跨轮/恢复复用必须同时满足 `caseId`、`caseVersion` 与 `environmentFingerprint` 一致（摘要级与记录级都要一致）；内容变化或环境指纹不一致时旧结果不复用（安全用例重新执行），caution/destructive 用例必须重新审批（只有审批记录 `approvedAt` 晚于该 `caseVersion + environmentFingerprint` 的重新审批请求时才会执行），缺少 `caseVersion` 或 `environmentFingerprint` 的历史摘要/记录一律不复用。恢复已有任务时（`createTask` 传入已存在的 `taskId`）若 `environment/baseUrl` 与持久化输入不一致：返回 `CreateTaskResult.warnings`，写入 `state.stats.inputWarnings`、`state.stats.environmentMismatch` 与事件 `task:warning`，不覆盖持久化输入；此后 `TEST_EXECUTION` 以 `disableReuse: true` 禁止复用历史结果并在摘要 `warnings` 中披露。
+说明：`executed` 统计 `passed + failed` 记录（包含被复用的、已经真实执行过的结果），`reused` 单独标记本轮未重复执行；`requiresApproval` 仅列出已 opt-in 但缺少审批 ID 的用例。`approvalRequests[]`（P7.2-1，`execution-summary.schema.json` 校验）仅包含需要审批的用例，`stepsSummary` 只列前 6 步 `action(target)`，不包含 `value`/密钥/敏感数据；`approvalId` 为 `${caseId}-${environmentFingerprint.slice(0,8)}`。A4 写 `execution-summary.json` 前必须通过 Schema 校验；`AgentResult.evidenceRefs` 列出本次用例结果/证据索引/事件/证据文件路径。`caseVersion` 是 `computeCaseVersion(testCase)`（对用例内容做规范化后的 SHA-256 前 16 位）。`environmentFingerprint` 是 `sha256(JSON({ projectId, environment, baseUrl: normalizeBaseUrl(baseUrl) }))` 的前 16 位（`normalizeBaseUrl` 取 URL origin，空值/非法值归一为 null 或小写原串；`runtimeName/runtimeVersion` 仅写入 `environmentMetadata`，不参与指纹）。跨轮/恢复复用必须同时满足 `caseId`、`caseVersion` 与 `environmentFingerprint` 一致（摘要级与记录级都要一致）；内容变化或环境指纹不一致时旧结果不复用（安全用例重新执行），caution/destructive 用例必须重新审批（只有审批记录 `approvedAt` 晚于该 `caseVersion + environmentFingerprint` 的重新审批请求时才会执行），缺少 `caseVersion` 或 `environmentFingerprint` 的历史摘要/记录一律不复用。恢复已有任务时（`createTask` 传入已存在的 `taskId`）若 `environment/baseUrl` 与持久化输入不一致：返回 `CreateTaskResult.warnings`，写入 `state.stats.inputWarnings`、`state.stats.environmentMismatch` 与事件 `task:warning`，不覆盖持久化输入；此后 `TEST_EXECUTION` 以 `disableReuse: true` 禁止复用历史结果并在摘要 `warnings` 中披露。
 
 ### 3.6 A5 `quality-assessment/quality-assessment.json`（`quality-assessment.schema.json`）
 
@@ -259,7 +272,7 @@ Orchestrator 不信任 A3 存储的 `gate.passed`，在 `DESIGN_GATE` 阶段重�
     { "issueId": "AI-001", "category": "AUTOMATION | assertion_missing | evidence_missing | approval_required | blocked", "title": "...", "description": "...", "caseId": "...", "runId": "...", "diagnosisCategory": "...", "falsePositiveRisk": true }
   ],
   "coverageGaps": [
-    { "gapId": "GAP-001", "featureId": "FEAT-001", "dimension": "business_logic", "missingScenario": "...", "category": "business_logic | execution", "severity": "high", "suggestedAction": "...", "closable": true, "sourceDimension": "business_logic", "requiresBusinessAssertion": false, "riskNotes": "...", "dataCleanupPlan": "..." }
+    { "gapId": "GAP-001", "featureId": "FEAT-001", "dimension": "business_logic", "missingScenario": "...", "category": "business_logic | execution", "severity": "high", "suggestedAction": "...", "closable": true, "sourceDimension": "business_logic", "requiresBusinessAssertion": false, "riskNotes": "...", "dataCleanupPlan": "...", "route": "assertion_upgrade" }
   ],
   "gate": { "passed": false, "blockers": ["..."], "disclosures": ["..."] },
   "summary": { "round": 1, "maxRounds": 3, "...counts": 0, "unverifiedBusiness": 0, "weakAssertionPasses": 0, "unverifiedBusinessCaseIds": [], "evidenceIssues": 0, "resultInconsistencies": 0, "unsupportedCapabilities": ["CAP-ACCOUNT-CONTEXT"], "aiNarrative": { "qualityConclusion": "...", "defectSuggestionsApplied": [], "model": "..." } },
@@ -277,11 +290,14 @@ Orchestrator 不信任 A3 存储的 `gate.passed`，在 `DESIGN_GATE` 阶段重�
   "requestId": "RETEST-002",
   "round": 2,
   "reason": "质量判断发现 1 项可补测覆盖缺口：...",
-  "gaps": [{ "featureId": "FEAT-001", "category": "business_logic", "missingScenario": "缺少业务逻辑测试场景（维度 business_logic）", "priority": "P1", "sourceDimension": "business_logic", "suggestedAction": "...", "requiresBusinessAssertion": false, "riskNotes": "...", "dataCleanupPlan": "..." }],
+  "gaps": [{ "featureId": "FEAT-001", "category": "business_logic", "missingScenario": "缺少业务逻辑测试场景（维度 business_logic）", "priority": "P1", "sourceDimension": "business_logic", "suggestedAction": "...", "requiresBusinessAssertion": false, "riskNotes": "...", "dataCleanupPlan": "...", "route": "design" }],
   "requiredAction": "test_design",
   "priority": "P1"
 }
 ```
+
+- **补测四分类路由**（P7.2-1）：`coverageGaps[].route` 与 `retest-request.json#gaps[].route` 取 `design | assertion_upgrade | reexecute | manual`，由 `classifyRetestRoute()` 确定性分类：`closable === false` → `manual`；`requiresBusinessAssertion === true` → `assertion_upgrade`；`category === "execution"` 且缺口描述匹配 `未执行|执行环境|环境指纹|执行摘要|执行记录` → `reexecute`；否则 `design`。A3 消费补测请求时：`reexecute/manual` 跳过并写 warning；`assertion_upgrade` 生成带 `requiresBusinessAssertion: true` 的补测场景并由用例生成器补充业务断言；`design` 在已有同维度场景或排除项时不重复生成。
+- **读取兼容**（P7.2-1）：A5/A6 对 `test-scenarios.json`/`test-cases.json`/`execution-summary.json` 做文件级 Schema 校验，历史产物不通过时写入 warning 并降级按兼容模式读取（不中断流程）；对新写入产物严格校验。
 
 规则：仅 `closable !== false` 且未在上一轮请求中提出的缺口会生成新请求；同一缺口不重复请求；轮次预算用尽时 `retestRequested: false` 并在门禁阻断/披露中说明；AI 仅写 `summary.aiNarrative` 与空 `defect.suggestion`。
 
@@ -318,7 +334,7 @@ A5 复核规则（P7.1 阶段 5，阈值来自 `knowledge/quality-rules/defect-c
 - `coverage.metrics.definitions` 给出六指标的中文定义（执行覆盖率分母为生成用例数；通过率分母为实际执行数；阻塞/跳过/未执行不计通过）。
 - `unexecuted[]`：`{ type: "case" | "scenario", caseId/scenarioId, featureId, title, status, reason, round }`；未执行用例、不可自动执行场景都保留。
 - `overview`：包含 `environment/projectUrl/round/scope/execution/qualityGate/designGate/defectsByCategory/automationIssues/unsupportedCapabilities/retestRounds/traceabilityLinks/agentProcess/aiAutomationNotes`，可选 `aiNarrative` 与 `retestHistory`。
-- 同目录产出：`test-report.md`、`test-report.html`（自包含）、`defects.md`、`coverage-analysis.json`、`unexecuted.json`。
+- 同目录产出：`test-report.md`、`test-report.html`（自包含）、`defects.md`、`coverage-analysis.json`（`coverage-analysis.schema.json` 校验）、`unexecuted.json`（`unexecuted.schema.json` 校验，`{ projectId, taskId, generatedAt, unexecuted }`）。
 - 指定 `reportsRoot` 时额外复用 `src/reporting/workspace.ts` 的 `initReportRound()` 写入 `reports/{date}-{feature}-第{N}轮/`（`meta.json`、`05-测试交付报告.md`、`04-缺陷清单.md`、`测试报告.html`、`test-report.json`），不覆盖已存在历史轮次。
 
 ## 4. 追踪与可追溯
@@ -328,6 +344,6 @@ A5 复核规则（P7.1 阶段 5，阈值来自 `knowledge/quality-rules/defect-c
 
 ## 5. Schema 清单
 
-`agent-task`、`agent-result`、`requirement-analysis`、`page-exploration`、`test-scenario`、`quality-assessment`、`workflow-state`、`retest-request`、`test-report`、`ai-requirement-analysis`、`ai-page-type-suggestion`、`ai-test-design`、`ai-quality-narrative`、`ai-report-narrative`、未改动的 `test-case.schema.json`（Test DSL v0.3）与新增的 `test-case.v0.4.schema.json`（Test DSL v0.4）。所有校验通过 `getSchemaValidator()` / `validateAgainstSchema()`（`src/agents/base/schema-validator.ts`）使用 Ajv 执行。
+`agent-task`、`agent-result`、`requirement-analysis`、`page-exploration`、`test-scenario`、`test-scenarios`、`test-cases`、`execution-summary`、`design-gaps`、`test-design-coverage`、`design-gate-result`、`coverage-analysis`、`unexecuted`、`quality-assessment`、`workflow-state`、`retest-request`、`test-report`、`ai-requirement-analysis`、`ai-page-type-suggestion`、`ai-test-design`、`ai-quality-narrative`、`ai-report-narrative`、未改动的 `test-case.schema.json`（Test DSL v0.3）与新增的 `test-case.v0.4.schema.json`（Test DSL v0.4）。所有校验通过 `getSchemaValidator()` / `validateAgainstSchema()`（`src/agents/base/schema-validator.ts`）使用 Ajv 执行。
 
 说明：`TestResult` 增加可选 `dslVersion: "0.3" | "0.4"`（仅在用例声明时写入，历史结果不受影响）；v0.4 断言的 `form-value`/`attribute` 通过固定内部 `page.evaluate` 函数读取，`network-status`/`response-field` 读取本次运行采集的 `TestEvent[]` 与内存响应体；响应体在结果持久化前被剥离，不进入 `result.json`/`events.json`。

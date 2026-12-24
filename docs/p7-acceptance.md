@@ -194,3 +194,19 @@ npm test
 | 补测闭环说明（如实记录） | 第 2 轮新增补测场景 0 条：本轮可补测缺口是既有 `functional` 用例断言强度不足（非缺场景），A3 不会覆盖已存在同维度场景，也未自动改写既有断言；补测闭环验证的是“请求 → 路由回设计 → 门禁 → 复用执行 → A5 去重收敛 → 报告”，不产生死循环 |
 | 真实授权项目 12 步验收 | **未执行**：需用户提供授权测试环境（非生产）、需求文档、预置功能清单/可控缺陷说明与专用测试账号；本地 fixture 验收不等同真实项目验收 |
 | 兼容性与安全 | 未修改 DSL v0.3 schema/历史结果/六 Agent 架构；验收全部在 `127.0.0.1` 内存 fixture 上执行，运行前后 `fixture.reset()`，测试前缀 `autoqa_`；`artifacts/`、`reports/`、`dist/` 不入库 |
+
+## P7.2-1 Agent 工程化
+
+| 检查项 | 结果 |
+| --- | --- |
+| `npm run typecheck` | 通过 |
+| `npm test` | **237/237 通过**（原 227 + P7.2-1 新增 10：`p7.2-agent-engineering.test.ts` 8、`p7.2-report-consistency.test.ts` 2） |
+| 统一协议 | `AgentResult.blockers`（`code/message/missingInputs`）、`AgentResult.evidenceRefs`、`AgentTask.artifactRefs` 写入 Schema 与 `BaseAgent`/`buildAgentResult`；`BaseAgent` 把 `AgentInputError/AgentValidationError/AgentBlockedError/未知异常` 映射为结构化 `blockers`，缺失输入返回 `needs_input` + `missingInputs` |
+| 文件级 Schema | 新增 `test-scenarios/test-cases/execution-summary/design-gaps/test-design-coverage/design-gate-result/coverage-analysis/unexecuted.schema.json`；A3 写盘前校验四类设计产物，A4 校验 `execution-summary.json`，Orchestrator 校验 `design-gate-result.json`，A6 校验 `coverage-analysis.json`/`unexecuted.json` |
+| 证据引用 | A4 输出用例结果/证据索引/事件/证据路径到 `evidenceRefs`；A5 输出执行汇总与用例结果路径到 `evidenceRefs` |
+| 补测路由 | A5 `classifyRetestRoute()` 四分类（`design/assertion_upgrade/reexecute/manual`）写入 `coverageGaps[].route` 与 `retest-request.json#gaps[].route`；A3 消费：`assertion_upgrade` 生成 `requiresBusinessAssertion: true` 场景与含 `form-value` 业务断言的用例，`reexecute/manual` 跳过并告警，`design` 已有同维度场景/排除项时不重复；上一轮去重键复用 `retestGapKey()` |
+| 审批与报告 | A4 `approvalRequests[]`（`caseId/risk/title/stepsSummary/approvalId`，不含步骤值/密钥）；A6 报告工作区轮次冲突不覆盖历史并写 warning；A6 确定性指标与 A5/A4 产物一致，AI 叙述不改变 metrics/结论/发布建议 |
+| 历史兼容 | A5/A6 读取 `test-scenarios/test-cases/execution-summary` 校验失败时写 warning 并按兼容模式读取；`retestRequested` 以 `quality-assessment.json` 为唯一事实源（缺失时兼容回退 `nextAction`）；历史产物结构与 v0.3 用例/结果不变 |
+| Prompt 工程 | A5/A6 Prompt 增加截断声明与“确定性结论/指标/门禁/建议由系统给出，不得改写或弱化”；A5/A6 `PROMPT_VERSION="p7.2-1"` 经 `AIAssist` 写入 `ai-suggestion.note`（`promptVersion=...`）；`tests/p7.2-agent-engineering.test.ts` 校验 `docs/p7-agent-prompts.md` 与代码导出 Prompt 完全一致；DSL 版本文案统一引用 `src/knowledge/dsl-capabilities.ts` |
+| 文档 | 更新 `docs/p7-agent-protocol.md`、`docs/p7-agent-architecture.md`、`docs/p7-agent-prompts.md`、`docs/p7-acceptance.md`、`README.md` |
+| 未包含（留待后续阶段） | `workflow-state.schema.json` 的 `stats/inputs` 字段已显式声明（`WorkflowStats` 类型）；`environmentKind/requiredEnvVars/accounts` 预检与生产阻断、DSL v0.5 能力、真实授权项目 12 步验收按 P7.2-2/P7.2-3/P7.2-4 执行 |

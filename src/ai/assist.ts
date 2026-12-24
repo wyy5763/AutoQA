@@ -12,6 +12,8 @@ export interface AIAssistRequest {
   schemaFile: string;
   maxRepairAttempts?: number | undefined;
   temperature?: number | undefined;
+  /** Prompt version recorded in the trace note for auditability. */
+  promptVersion?: string | undefined;
   signal?: AbortSignal | undefined;
   trace?: TraceabilityEntry[] | undefined;
 }
@@ -77,12 +79,14 @@ export class AIAssist {
   }
 
   private recordTrace(request: AIAssistRequest, status: AIAssistStatus, model?: string, note?: string): void {
+    const version = request.promptVersion ? `promptVersion=${request.promptVersion}` : undefined;
+    const combined = [version, note].filter((item): item is string => item !== undefined && item.length > 0).join("; ");
     const entry: TraceabilityEntry = {
       artifact: "ai-suggestion",
       agentType: request.agentType,
       stage: request.stage,
       aiUsed: status === "used",
-      note: model !== undefined ? `model=${model}${note ? `; ${note}` : ""}` : note ?? `status=${status}`
+      note: model !== undefined ? `model=${model}${combined ? `; ${combined}` : ""}` : combined || `status=${status}`
     };
     if (model !== undefined) entry.model = model;
     if (request.trace !== undefined) request.trace.push(entry);

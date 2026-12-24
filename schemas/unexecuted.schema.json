@@ -1,0 +1,25 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://autoqa.local/schemas/unexecuted.schema.json",
+  "title": "AutoQA P7 Unexecuted Items",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["projectId", "taskId", "generatedAt", "unexecuted"],
+  "properties": {
+    "projectId": { "type": "string", "minLength": 1 },
+    "taskId": { "type": "string", "minLength": 1 },
+    "generatedAt": { "type": "string" },
+    "unexecuted": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["type", "status", "reason", "round"],
+        "properties": {
+          "type": { "enum": ["case", "scenario"] },
+          "status": { "type": "string" }
+        }
+      }
+    }
+  }
+}

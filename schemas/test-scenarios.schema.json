@@ -1,0 +1,78 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://autoqa.local/schemas/test-scenarios.schema.json",
+  "title": "AutoQA P7 Test Scenarios File",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "projectId", "round", "generatedAt", "scenarios", "exclusions"],
+  "definitions": {
+    "dimension": {
+      "enum": [
+        "functional",
+        "exception",
+        "boundary",
+        "permission",
+        "security",
+        "business_logic",
+        "data_consistency",
+        "compatibility",
+        "ux"
+      ]
+    },
+    "scenario": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scenarioId",
+        "featureId",
+        "dimension",
+        "title",
+        "description",
+        "priority",
+        "risk",
+        "automatable"
+      ],
+      "properties": {
+        "schemaVersion": { "type": "integer", "const": 1 },
+        "scenarioId": { "type": "string", "minLength": 1 },
+        "featureId": { "type": "string", "minLength": 1 },
+        "requirementId": { "type": "string" },
+        "pageId": { "type": "string" },
+        "dimension": { "$ref": "#/definitions/dimension" },
+        "title": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" },
+        "preconditions": { "type": "array", "items": { "type": "string" } },
+        "stepsText": { "type": "array", "items": { "type": "string" } },
+        "expectedResults": { "type": "array", "items": { "type": "string" } },
+        "priority": { "enum": ["P0", "P1", "P2", "P3"] },
+        "risk": { "enum": ["safe", "caution", "destructive"] },
+        "automatable": { "type": "boolean" },
+        "unsupportedReason": { "type": "string" },
+        "sourceRefs": { "type": "array", "items": { "type": "string" } },
+        "cycle": { "enum": ["P-CYCLE", "R-CYCLE", "D-CYCLE", "N/A"] },
+        "source": { "enum": ["requirement", "page", "retest", "knowledge", "ai"] },
+        "requiresBusinessAssertion": { "type": "boolean" },
+        "caseId": { "type": "string" }
+      }
+    },
+    "exclusion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["featureId", "dimension", "reason"],
+      "properties": {
+        "featureId": { "type": "string", "minLength": 1 },
+        "dimension": { "$ref": "#/definitions/dimension" },
+        "reason": { "type": "string", "minLength": 1 },
+        "source": { "enum": ["requirement", "page", "retest", "knowledge", "ai"] }
+      }
+    }
+  },
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "projectId": { "type": "string", "minLength": 1 },
+    "round": { "type": "integer", "minimum": 1 },
+    "generatedAt": { "type": "string" },
+    "scenarios": { "type": "array", "items": { "$ref": "#/definitions/scenario" } },
+    "exclusions": { "type": "array", "items": { "$ref": "#/definitions/exclusion" } }
+  }
+}

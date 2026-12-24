@@ -4,7 +4,7 @@ import type { Priority } from "../base/types.js";
 import type { RequirementAnalysis, RequirementFeature, RequirementModule } from "../requirement-analysis/types.js";
 import type { ExploredPage, PageElement, PageExploration } from "../page-exploration/types.js";
 
-export type ScenarioSource = "requirement" | "page" | "retest" | "knowledge";
+export type ScenarioSource = "requirement" | "page" | "retest" | "knowledge" | "ai";
 
 export interface TestScenario {
   schemaVersion?: 1;
@@ -25,6 +25,8 @@ export interface TestScenario {
   sourceRefs?: string[];
   cycle?: TestCycle;
   source?: ScenarioSource;
+  /** Set when a retest gap asked for a business-level assertion on an existing feature/dimension. */
+  requiresBusinessAssertion?: boolean;
   caseId?: string;
 }
 
@@ -103,6 +105,11 @@ export interface TestDesignCoverageFile {
   features: FeatureCoverageRow[];
   gate: DesignGateSummary;
   stats: DesignCoverageStats;
+  /** Inputs recorded by A3 so DESIGN_GATE can re-evaluate with identical inputs. */
+  selfCheck?: {
+    budgetTruncated: number;
+    controlMatchingDisclosures: string[];
+  };
 }
 
 export interface DesignGap {
@@ -144,7 +151,11 @@ export interface RetestRequestGap {
   requiresBusinessAssertion?: boolean;
   riskNotes?: string;
   dataCleanupPlan?: string;
+  /** How the quality agent expects the gap to be closed. */
+  route?: RetestRoute;
 }
+
+export type RetestRoute = "design" | "assertion_upgrade" | "reexecute" | "manual";
 
 export interface RetestRequest {
   schemaVersion?: 1;

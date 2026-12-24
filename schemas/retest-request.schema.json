@@ -51,7 +51,8 @@
           "suggestedAction": { "type": "string", "minLength": 1 },
           "requiresBusinessAssertion": { "type": "boolean" },
           "riskNotes": { "type": "string", "minLength": 1 },
-          "dataCleanupPlan": { "type": "string", "minLength": 1 }
+          "dataCleanupPlan": { "type": "string", "minLength": 1 },
+          "route": { "enum": ["design", "assertion_upgrade", "reexecute", "manual"] }
         }
       }
     },

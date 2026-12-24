@@ -21,9 +21,9 @@ import type {
 import type { RequirementAnalysis } from "../requirement-analysis/types.js";
 import type { ExecutionSummaryFile } from "../test-execution/types.js";
 import { analyzeQualityGaps } from "./gap-analyzer.js";
-import { buildQualityNarrativePrompt } from "./prompt.js";
+import { buildQualityNarrativePrompt, QUALITY_ASSESSMENT_PROMPT_VERSION } from "./prompt.js";
 import { loadResultForRecord, reviewResults } from "./result-reviewer.js";
-import { planRetest } from "./retest-planner.js";
+import { classifyRetestRoute, planRetest, retestGapKey } from "./retest-planner.js";
 import type {
   QualityAssessment,
   QualityAssessmentAgentInput,
@@ -49,7 +49,11 @@ export class QualityAssessmentAgent extends BaseAgent<QualityAssessmentAgentInpu
     trace: TraceabilityEntry[]
   ): Promise<AgentExecutionOutcome> {
     if (!input.executionFile || !input.scenariosFile || !input.casesFile) {
-      throw new AgentInputError("质量判断需要 executionFile、scenariosFile 与 casesFile");
+      const missing: string[] = [];
+      if (!input.executionFile) missing.push("executionFile");
+      if (!input.scenariosFile) missing.push("scenariosFile");
+      if (!input.casesFile) missing.push("casesFile");
+      throw new AgentInputError("质量判断需要 executionFile、scenariosFile 与 casesFile", { missingInputs: missing });
     }
     throwIfAborted(context.signal);
     await ensureDir(context.artifactsDir);
@@ -65,16 +69,23 @@ export class QualityAssessmentAgent extends BaseAgent<QualityAssessmentAgentInpu
       "page-exploration.schema.json",
       "page-exploration.json"
     );
-    const scenariosFile = await loadArtifact<TestScenariosFile>(
+    const scenariosFile = await loadArtifactTolerant<TestScenariosFile>(
       input.scenariosFile,
-      undefined,
-      "test-scenarios.json"
+      "test-scenarios.schema.json",
+      "test-scenarios.json",
+      warnings
     );
-    const casesFile = await loadArtifact<TestCasesFile>(input.casesFile, undefined, "test-cases.json");
-    const execution = await loadArtifact<ExecutionSummaryFile>(
+    const casesFile = await loadArtifactTolerant<TestCasesFile>(
+      input.casesFile,
+      "test-cases.schema.json",
+      "test-cases.json",
+      warnings
+    );
+    const execution = await loadArtifactTolerant<ExecutionSummaryFile>(
       input.executionFile,
-      undefined,
-      "execution-summary.json"
+      "execution-summary.schema.json",
+      "execution-summary.json",
+      warnings
     );
     for (const [label, projectId] of [
       ["requirement-analysis.json", analysis.projectId],
@@ -150,7 +161,14 @@ export class QualityAssessmentAgent extends BaseAgent<QualityAssessmentAgentInpu
           gaps?: Array<{ featureId: string; category: string; missingScenario: string }>;
         }>(path.resolve(input.previousRetestRequestFile));
         for (const gap of previousRequest.gaps ?? []) {
-          previousGapKeys.add(`${gap.featureId}|${gap.category}|${gap.missingScenario}`);
+          previousGapKeys.add(
+            retestGapKey({
+              featureId: gap.featureId,
+              category: gap.category,
+              dimension: gap.category,
+              missingScenario: gap.missingScenario
+            })
+          );
         }
       } catch (cause) {
         warnings.push(`无法读取上一轮补测请求：${cause instanceof Error ? cause.message : String(cause)}`);
@@ -177,7 +195,10 @@ export class QualityAssessmentAgent extends BaseAgent<QualityAssessmentAgentInpu
       },
       review.reviews
     );
-    const coverageGaps: QualityCoverageGap[] = gapAnalysis.gaps;
+    const coverageGaps: QualityCoverageGap[] = gapAnalysis.gaps.map((gap) => ({
+      ...gap,
+      route: gap.route ?? classifyRetestRoute(gap)
+    }));
     const retestPlan = planRetest({
       round: context.round,
       maxRounds,
@@ -300,6 +321,7 @@ export class QualityAssessmentAgent extends BaseAgent<QualityAssessmentAgentInpu
         schemaFile: "ai-quality-narrative.schema.json",
         systemPrompt: prompt.systemPrompt,
         userPrompt: prompt.userPrompt,
+        promptVersion: QUALITY_ASSESSMENT_PROMPT_VERSION,
         signal: context.signal,
         trace
       });
@@ -386,6 +408,15 @@ export class QualityAssessmentAgent extends BaseAgent<QualityAssessmentAgentInpu
         : {}),
       assessment: validated
     };
+    const evidenceRefs = uniqueStrings([
+      input.executionFile.replace(/\\/g, "/"),
+      ...execution.results.flatMap((record) => [
+        ...(record.resultPath ? [refPath(context.workspaceDir, record.resultPath)] : []),
+        ...(record.evidenceIndexPath ? [refPath(context.workspaceDir, record.evidenceIndexPath)] : []),
+        ...(record.eventsPath ? [refPath(context.workspaceDir, record.eventsPath)] : []),
+        ...(record.evidencePaths ?? [])
+      ])
+    ]);
     const metrics = {
       round: context.round,
       maxRounds,
@@ -405,6 +436,7 @@ export class QualityAssessmentAgent extends BaseAgent<QualityAssessmentAgentInpu
       summary: `质量判断完成（第 ${context.round} 轮）：缺陷 ${validated.defects.length} 项（严重 ${severeDefects.length}），自动化问题 ${validated.automationIssues.length} 项，覆盖缺口 ${validated.coverageGaps.length} 项；质量门禁${validated.gate.passed ? "通过" : "未通过"}${validated.retestRequested ? "，已发起补测请求" : ""}`,
       outputRef,
       outputRefs: [outputRef, ...(validated.retestRequestRef ? [validated.retestRequestRef] : [])],
+      evidenceRefs,
       warnings: uniqueStrings(warnings),
       unknowns: uniqueStrings(gate.blockers),
       nextAction: validated.retestRequested ? "test_design" : "test_report",
@@ -438,6 +470,28 @@ async function loadArtifact<T>(filePath: string, schemaFile: string | undefined,
     }
   }
   return raw as T;
+}
+
+async function loadArtifactTolerant<T>(
+  filePath: string,
+  schemaFile: string,
+  label: string,
+  warnings: string[]
+): Promise<T> {
+  const absolute = path.resolve(filePath);
+  let raw: unknown;
+  try {
+    raw = await readJsonFile(absolute);
+  } catch (cause) {
+    throw new AgentInputError(`无法读取 ${label}（${absolute}）：${cause instanceof Error ? cause.message : String(cause)}`);
+  }
+  try {
+    return validateAgainstSchema<T>(schemaFile, raw, label);
+  } catch (cause) {
+    const errors = cause instanceof Error ? (cause as { errors?: string[] }).errors ?? [cause.message] : [String(cause)];
+    warnings.push(`历史产物 ${label} 未通过文件级 Schema 校验（已按兼容模式读取）：${errors.slice(0, 3).join("; ")}`);
+    return raw as T;
+  }
 }
 
 function buildConclusion(input: {

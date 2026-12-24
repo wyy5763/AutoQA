@@ -45,6 +45,20 @@
     },
     "inputRefs": { "type": "array", "items": { "type": "string" } },
     "outputRef": { "type": ["string", "null"] },
+    "artifactRefs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "ref"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "ref": { "type": "string", "minLength": 1 },
+          "schema": { "type": "string" },
+          "note": { "type": "string" }
+        }
+      }
+    },
     "status": {
       "enum": [
         "pending",

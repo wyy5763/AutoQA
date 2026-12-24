@@ -44,7 +44,8 @@
     "unsupportedReason": { "type": "string" },
     "sourceRefs": { "type": "array", "items": { "type": "string" } },
     "cycle": { "enum": ["P-CYCLE", "R-CYCLE", "D-CYCLE", "N/A"] },
-    "source": { "enum": ["requirement", "page", "retest", "knowledge"] },
+    "source": { "enum": ["requirement", "page", "retest", "knowledge", "ai"] },
+    "requiresBusinessAssertion": { "type": "boolean" },
     "caseId": { "type": "string" }
   }
 }
