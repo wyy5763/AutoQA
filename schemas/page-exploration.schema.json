@@ -1,0 +1,108 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://autoqa.local/schemas/page-exploration.schema.json",
+  "title": "AutoQA P7 Page Exploration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["projectId", "pages", "coverage", "warnings"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "projectId": { "type": "string", "minLength": 1 },
+    "generatedAt": { "type": "string" },
+    "source": { "type": "object", "additionalProperties": true },
+    "pages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "pageId",
+          "name",
+          "url",
+          "pageType",
+          "features",
+          "elements",
+          "businessFlows",
+          "apiObservations",
+          "explorationStatus"
+        ],
+        "properties": {
+          "pageId": { "type": "string", "minLength": 1 },
+          "name": { "type": "string" },
+          "url": { "type": "string" },
+          "pageType": {
+            "enum": [
+              "LIST",
+              "CRUD",
+              "CRUD_LIST",
+              "FORM",
+              "DETAIL",
+              "AUTH",
+              "UPLOAD",
+              "DOWNLOAD",
+              "DASHBOARD",
+              "WORKFLOW",
+              "UNKNOWN"
+            ]
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true,
+              "required": ["featureId", "name", "type"]
+            }
+          },
+          "elements": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["elementId", "type", "label"],
+              "properties": {
+                "elementId": { "type": "string" },
+                "type": { "type": "string" },
+                "label": { "type": "string" },
+                "selector": { "type": "string" },
+                "route": { "type": "string" },
+                "disabled": { "type": "boolean" },
+                "risk": { "enum": ["safe", "caution", "destructive"] }
+              }
+            }
+          },
+          "businessFlows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true,
+              "required": ["flowId", "name"]
+            }
+          },
+          "apiObservations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true,
+              "required": ["method", "path"]
+            }
+          },
+          "explorationStatus": {
+            "enum": ["completed", "partial", "failed", "unexplored"]
+          },
+          "unexploredReason": { "type": "string" }
+        }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["discoveredPages", "exploredPages", "unexploredPages"],
+      "properties": {
+        "discoveredPages": { "type": "integer", "minimum": 0 },
+        "exploredPages": { "type": "integer", "minimum": 0 },
+        "unexploredPages": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "warnings": { "type": "array", "items": { "type": "string" } }
+  }
+}

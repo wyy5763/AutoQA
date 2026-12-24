@@ -1,0 +1,143 @@
+{
+  "version": 1,
+  "source": "tester-bak/.cursor/skills/web-test-advanced-agent/deep-quality-analysis.md",
+  "description": "按页面能力触发的安全测试场景（仅授权测试环境、无害探测数据）",
+  "capabilities": [
+    {
+      "capability": "auth",
+      "pageTypes": ["AUTH"],
+      "keywords": ["登录", "注册", "认证", "login", "signin", "auth"],
+      "label": "登录认证",
+      "scenarios": [
+        {
+          "title": "未登录直接访问受保护页面",
+          "description": "清除会话后直接访问受保护 URL，应跳转登录页或返回未认证响应",
+          "automatable": false,
+          "unsupportedReason": "需要独立未登录会话上下文，DSL v0.3 不支持多会话切换"
+        },
+        {
+          "title": "认证失败与错误提示",
+          "description": "使用错误凭据登录，应提示认证失败且不泄露账号是否存在",
+          "automatable": false,
+          "unsupportedReason": "需要专用测试账号与凭据注入，禁止在用例或 AI 输入中夹带真实密码"
+        },
+        {
+          "title": "会话状态与退出登录失效",
+          "description": "退出登录后旧会话、令牌或回退访问不可继续使用",
+          "automatable": false,
+          "unsupportedReason": "需要会话令牌与网络回放断言，DSL v0.3 不支持"
+        }
+      ]
+    },
+    {
+      "capability": "permission",
+      "keywords": ["角色", "权限", "管理员", "审核人", "普通用户", "admin", "role"],
+      "label": "角色权限",
+      "scenarios": [
+        {
+          "title": "角色可见范围与菜单权限",
+          "description": "使用低权限角色登录，验证无权菜单与按钮不可见或不可用",
+          "automatable": false,
+          "unsupportedReason": "需要独立低权限测试账号与角色上下文，DSL v0.3 不支持账号角色切换"
+        },
+        {
+          "title": "无权操作直接调用被拒绝",
+          "description": "低权限角色直接触发管理操作，应返回无权响应且数据不变化",
+          "automatable": false,
+          "unsupportedReason": "需要对象级数据准备与接口级断言，DSL v0.3 不支持"
+        },
+        {
+          "title": "对象越权访问（A/B 账号自有数据）",
+          "description": "使用专用 A 账号访问 B 账号自有对象，应被拒绝（仅授权测试环境）",
+          "automatable": false,
+          "unsupportedReason": "需要 A/B 测试账号与自有测试数据，DSL v0.3 不支持账号角色上下文"
+        }
+      ]
+    },
+    {
+      "capability": "upload",
+      "elementTypes": ["upload"],
+      "keywords": ["上传", "附件", "文件", "upload"],
+      "label": "文件上传",
+      "scenarios": [
+        {
+          "title": "不允许的文件类型上传被拒绝",
+          "description": "上传可执行脚本等不允许的类型（使用无害测试文件），系统应拒绝并提示",
+          "automatable": false,
+          "unsupportedReason": "上传安全测试需要无害测试夹具文件与服务端校验断言，DSL v0.3 不支持文件类型校验断言"
+        },
+        {
+          "title": "超过大小限制的文件上传被拒绝",
+          "description": "上传超过声明大小限制的无害文件，系统应拒绝并保持可用",
+          "automatable": false,
+          "unsupportedReason": "需要生成大体积测试夹具与响应断言，DSL v0.3 不支持"
+        },
+        {
+          "title": "文件名与内容安全策略校验",
+          "description": "检查特殊文件名（路径穿越字符）与伪装扩展名文件被拒绝或安全转义",
+          "automatable": false,
+          "unsupportedReason": "需要文件名注入探测与服务端安全断言，DSL v0.3 不支持"
+        }
+      ]
+    },
+    {
+      "capability": "download",
+      "elementTypes": ["download"],
+      "keywords": ["下载", "导出", "download", "export"],
+      "label": "文件下载",
+      "scenarios": [
+        {
+          "title": "未登录下载文件被拒绝",
+          "description": "未登录状态直接请求下载地址，应跳转登录或返回未认证响应",
+          "automatable": false,
+          "unsupportedReason": "需要未登录会话与下载响应状态断言，DSL v0.3 不支持"
+        },
+        {
+          "title": "下载他人对象文件越权访问",
+          "description": "使用专用 A 账号请求 B 账号对象文件，应被拒绝（仅授权测试环境）",
+          "automatable": false,
+          "unsupportedReason": "需要 A/B 测试账号与对象级授权断言，DSL v0.3 不支持"
+        }
+      ]
+    },
+    {
+      "capability": "input",
+      "elementTypes": ["input"],
+      "keywords": ["输入", "搜索", "查询", "关键词", "填写", "新增", "编辑", "修改", "创建", "表单", "登录", "注册", "input", "search", "query", "form"],
+      "label": "输入安全",
+      "scenarios": [
+        {
+          "title": "XSS 无害探测数据输入",
+          "description": "输入无害 XSS 探测字符串（如 <b>qa</b>），验证页面安全转义而非执行脚本",
+          "automatable": false,
+          "unsupportedReason": "需要内容安全转义断言与脚本执行检测，DSL v0.3 不支持"
+        },
+        {
+          "title": "注入类无害探测输入",
+          "description": "输入无害注入探测字符串（如单引号/分号组合），验证系统不报错且不泄露信息",
+          "automatable": false,
+          "unsupportedReason": "需要响应内容与错误信息断言，DSL v0.3 不支持"
+        }
+      ]
+    },
+    {
+      "capability": "data_operation",
+      "keywords": ["新增", "添加", "创建", "编辑", "修改", "保存", "提交", "删除", "create", "edit", "save", "delete"],
+      "label": "数据操作",
+      "scenarios": [
+        {
+          "title": "重复提交同一数据",
+          "description": "连续两次提交相同数据，验证不会产生重复数据或重复副作用",
+          "automatable": false,
+          "unsupportedReason": "需要数据层重复校验与幂等性断言，DSL v0.3 不支持"
+        },
+        {
+          "title": "数据隔离与操作权限",
+          "description": "验证不同账号/角色的数据相互隔离，越权操作被拒绝",
+          "automatable": false,
+          "unsupportedReason": "需要 A/B 测试账号与对象级数据核对，DSL v0.3 不支持"
+        }
+      ]
+    }
+  ]
+}

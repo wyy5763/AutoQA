@@ -1,0 +1,50 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://autoqa.local/schemas/test-scenario.schema.json",
+  "title": "AutoQA P7 Test Scenario",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "scenarioId",
+    "featureId",
+    "dimension",
+    "title",
+    "description",
+    "priority",
+    "risk",
+    "automatable"
+  ],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "scenarioId": { "type": "string", "minLength": 1 },
+    "featureId": { "type": "string", "minLength": 1 },
+    "requirementId": { "type": "string" },
+    "pageId": { "type": "string" },
+    "dimension": {
+      "enum": [
+        "functional",
+        "exception",
+        "boundary",
+        "permission",
+        "security",
+        "business_logic",
+        "data_consistency",
+        "compatibility",
+        "ux"
+      ]
+    },
+    "title": { "type": "string", "minLength": 1 },
+    "description": { "type": "string" },
+    "preconditions": { "type": "array", "items": { "type": "string" } },
+    "stepsText": { "type": "array", "items": { "type": "string" } },
+    "expectedResults": { "type": "array", "items": { "type": "string" } },
+    "priority": { "enum": ["P0", "P1", "P2", "P3"] },
+    "risk": { "enum": ["safe", "caution", "destructive"] },
+    "automatable": { "type": "boolean" },
+    "unsupportedReason": { "type": "string" },
+    "sourceRefs": { "type": "array", "items": { "type": "string" } },
+    "cycle": { "enum": ["P-CYCLE", "R-CYCLE", "D-CYCLE", "N/A"] },
+    "source": { "enum": ["requirement", "page", "retest", "knowledge"] },
+    "caseId": { "type": "string" }
+  }
+}

@@ -1,0 +1,68 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://autoqa.local/schemas/requirement-analysis.schema.json",
+  "title": "AutoQA P7 Requirement Analysis",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["projectId", "requirements", "unknowns", "warnings"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "projectId": { "type": "string", "minLength": 1 },
+    "generatedAt": { "type": "string" },
+    "requirements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requirementId", "name", "priority", "features"],
+        "properties": {
+          "requirementId": { "type": "string", "minLength": 1 },
+          "name": { "type": "string", "minLength": 1 },
+          "priority": { "enum": ["P0", "P1", "P2", "P3"] },
+          "description": { "type": "string" },
+          "sourceRefs": { "type": "array", "items": { "type": "string" } },
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "featureId",
+                "name",
+                "description",
+                "businessRules",
+                "roles",
+                "risk",
+                "sourceRefs"
+              ],
+              "properties": {
+                "featureId": { "type": "string", "minLength": 1 },
+                "name": { "type": "string", "minLength": 1 },
+                "description": { "type": "string" },
+                "businessRules": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["ruleId", "description"],
+                    "properties": {
+                      "ruleId": { "type": "string", "minLength": 1 },
+                      "description": { "type": "string", "minLength": 1 },
+                      "sourceRefs": { "type": "array", "items": { "type": "string" } }
+                    }
+                  }
+                },
+                "roles": { "type": "array", "items": { "type": "string" } },
+                "risk": { "enum": ["low", "medium", "high"] },
+                "sourceRefs": { "type": "array", "items": { "type": "string" } },
+                "flow": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          }
+        }
+      }
+    },
+    "unknowns": { "type": "array", "items": { "type": "string" } },
+    "warnings": { "type": "array", "items": { "type": "string" } }
+  }
+}

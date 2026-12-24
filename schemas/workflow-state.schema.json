@@ -1,0 +1,84 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://autoqa.local/schemas/workflow-state.schema.json",
+  "title": "AutoQA P7 Workflow State",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "taskId", "projectId", "status", "currentStage", "stages", "createdAt", "updatedAt"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "taskId": { "type": "string", "minLength": 1 },
+    "projectId": { "type": "string", "minLength": 1 },
+    "status": {
+      "enum": [
+        "CREATED",
+        "RUNNING",
+        "RETEST_REQUIRED",
+        "WAITING_APPROVAL",
+        "NEEDS_INPUT",
+        "BLOCKED",
+        "FAILED",
+        "CANCELLED",
+        "COMPLETED"
+      ]
+    },
+    "currentStage": {
+      "enum": [
+        "REQUIREMENT_ANALYSIS",
+        "PAGE_EXPLORATION",
+        "TEST_DESIGN",
+        "DESIGN_GATE",
+        "TEST_EXECUTION",
+        "QUALITY_ASSESSMENT",
+        "TEST_REPORT",
+        "COMPLETED"
+      ]
+    },
+    "stages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["stage", "status", "attempts", "artifacts"],
+        "properties": {
+          "stage": {
+            "enum": [
+              "REQUIREMENT_ANALYSIS",
+              "PAGE_EXPLORATION",
+              "TEST_DESIGN",
+              "DESIGN_GATE",
+              "TEST_EXECUTION",
+              "QUALITY_ASSESSMENT",
+              "TEST_REPORT"
+            ]
+          },
+          "status": {
+            "enum": ["pending", "running", "completed", "failed", "blocked", "cancelled", "skipped"]
+          },
+          "attempts": { "type": "integer", "minimum": 0 },
+          "startedAt": { "type": "string" },
+          "finishedAt": { "type": "string" },
+          "artifacts": { "type": "array", "items": { "type": "string" } },
+          "agentResultRef": { "type": "string" },
+          "error": { "type": "string" },
+          "summary": { "type": "string" }
+        }
+      }
+    },
+    "artifactsDir": { "type": "string" },
+    "projectUrl": { "type": "string" },
+    "requirementFile": { "type": "string" },
+    "featureMapFile": { "type": "string" },
+    "retestRounds": { "type": "integer", "minimum": 0 },
+    "retestHistory": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+    "budgets": { "type": "object", "additionalProperties": true },
+    "stats": { "type": "object", "additionalProperties": true },
+    "inputs": { "type": "object", "additionalProperties": true },
+    "error": { "type": "string" },
+    "createdAt": { "type": "string" },
+    "updatedAt": { "type": "string" },
+    "startedAt": { "type": "string" },
+    "finishedAt": { "type": "string" },
+    "approvals": { "type": "array", "items": { "type": "object", "additionalProperties": true } }
+  }
+}

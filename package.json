@@ -25,7 +25,11 @@
     "audit:p531": "npm run build && node dist/examples/p531-real-audit.js",
     "audit:p532": "npm run build && node dist/src/cli/index.js audit",
     "integrity:p532": "npm run build && node dist/src/cli/index.js integrity --matrix ../tester-bak/reports/习思三期/test-matrix.json",
-    "migrate:p532": "npm run build && node dist/src/cli/index.js migrate-executions --matrix ../tester-bak/reports/习思三期/test-matrix.json --out-dir artifacts/p532-integrity/migrated"
+    "migrate:p532": "npm run build && node dist/src/cli/index.js migrate-executions --matrix ../tester-bak/reports/习思三期/test-matrix.json --out-dir artifacts/p532-integrity/migrated",
+    "smoke:p7": "npm run build && node dist/examples/p7-smoke.js",
+    "smoke:p7-live": "npm run build && node dist/examples/p7-live-smoke.js",
+    "example:ai-provider": "npm run build && node dist/examples/ai-provider.js",
+    "test-ai": "npm run build && node dist/src/cli/index.js test-ai"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

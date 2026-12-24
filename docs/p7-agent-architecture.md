@@ -1,0 +1,170 @@
+# P7 架构说明：六阶段智能体协作系统
+
+AutoQA P7 在现有 AutoQA 2.0 能力之上增量构建了**六个固定业务 Agent + 调度基础设施（Orchestrator）+ AI 接入层 + 知识库**。本文件说明其职责边界、状态机、数据协议、复用关系与安全边界。
+
+> 关键原则：AI 只提供结构化建议（advisory），执行结果、断言、证据、覆盖率、门禁与结论全部由确定性代码产生；Ego 是唯一主浏览器执行引擎；不新增 Playwright 路径；不重复实现已有 Runner / Explorer / 报告系统。
+
+## 1. 总体架构
+
+```text
+CLI: autoqa test-ai <init|run|stage|status|approve|cancel|report>
+        │
+        ▼
+AgentOrchestrator (src/orchestrator/)
+  ├─ 任务创建 / 查询 / 取消 / 审批 / 并发锁 / 状态恢复
+  ├─ 状态机：CREATED → REQUIREMENT_ANALYSIS → PAGE_EXPLORATION → TEST_DESIGN
+  │         → DESIGN_GATE → TEST_EXECUTION → QUALITY_ASSESSMENT
+  │         → (RETEST_REQUIRED → TEST_DESIGN 循环) → TEST_REPORT → COMPLETED
+  ├─ 预算控制：补测轮次 / 用例数 / AI 调用次数 / 阶段超时 / 全流程时长 / 阶段重试
+  └─ WorkflowStore：<workspace>/<projectId>/<taskId>/{workflow-state.json, events.jsonl, agent-tasks/, agent-results/, round-N/}
+        │
+        ├── A1 RequirementAnalysisAgent   (src/agents/requirement-analysis/)
+        ├── A2 PageExplorationAgent       (src/agents/page-exploration/)  → 复用 src/explorer/
+        ├── A3 TestDesignAgent            (src/agents/test-design/)       → 输出 Test DSL v0.3 并调用 validateTestCase
+        ├── A4 TestExecutionAgent         (src/agents/test-execution/)    → 复用 src/core/runner.ts → src/ego/
+        ├── A5 QualityAssessmentAgent     (src/agents/quality-assessment/)→ 仅复用 judgment 结果，独立复核
+        └── A6 TestReportAgent            (src/agents/test-report/)       → 复用 src/reporting/ 工作区
+        │
+        ├── AI 接入层 (src/ai/)            → AIProvider / generateStructured / AIAssist / 日志 / 预算 / 降级
+        └── 知识库 (knowledge/)            → 维度、页面原型、安全触发、边界、缺陷分类、门禁预算、tester-bak 方法论
+```
+
+Orchestrator 是**调度基础设施**，不是第七个业务 Agent：它不产生质量判断或业务结论，只负责阶段路由、状态持久化、输入输出传递、失败恢复、补测循环与预算。
+
+## 2. 六个固定业务 Agent
+
+| Agent | agentType | 输入 | 确定性输出产物 | AI 使用（仅建议） |
+| --- | --- | --- | --- | --- |
+| A1 需求分析 | `requirement_analysis` | 需求文件/文本（`.md/.markdown/.txt/.json`） | `requirement-analysis.json`（模块 `REQ-xxx`、功能 `FEAT-xxx`、业务规则、角色、风险、追踪 ID、`sourceRefs` 行号、`unknowns`） | 在确定性解析后补充遗漏功能点；缺失信息进 `unknowns` |
+| A2 页面探索 | `page_exploration` | `projectUrl` + Ego runtime，或 `feature-map.json` | `page-exploration.json`（页面原型 `LIST/CRUD/CRUD_LIST/FORM/DETAIL/AUTH/UPLOAD/DOWNLOAD/DASHBOARD/WORKFLOW/UNKNOWN`、元素、API、链接、未探索原因） | 仅对确定性规则无法判断的 `UNKNOWN` 页面给出原型建议 |
+| A3 测试设计 | `test_design` | A1/A2 产物、可选补测请求/上一轮场景与用例 | `test-scenarios.json`、`test-cases.json`（DSL v0.3，逐条 `validateTestCase`）、`test-design-coverage.json`、`design-gaps.json` | 补充尚未覆盖的场景/排除项；不生成可执行 DSL 代码 |
+| A4 测试执行 | `test_execution` | `test-cases.json`、Ego runtime、风险 opt-in、审批记录 | `execution-summary.json`、`runs/<runId>/result.json`、证据与事件 | **不调用 AI**；全确定性执行（`TEST_EXECUTION_SYSTEM_PROMPT` 记录执行红线） |
+| A5 质量判断 | `quality_assessment` | A1/A2/A3 产物、执行汇总、上一轮补测请求 | `quality-assessment.json`、可选 `retest-request.json`（独立复核、缺陷、自动化问题、覆盖缺口、质量门禁） | 仅写可读质量叙述与缺陷修复建议，不改门禁/缺陷/数字 |
+| A6 测试报告 | `test_report` | 六阶段产物、历史轮次、Agent 追踪记录 | `test-report.json/.md/.html`、`defects.md`、`coverage-analysis.json`、`unexecuted.json`；可选 tester-bak 报告工作区 | 仅写摘要与风险提示，不改统计数字与发布建议 |
+
+### 2.1 各 Agent 的关键确定性规则
+
+- **A1**：解析 Markdown 标题/列表/规则行，生成稳定 `REQ/FEAT` 编号与 `文件#L行号` 来源引用；`待确认/TBD` 进入 `unknowns`；`.docx/.doc/.pdf` 不伪造解析结果，仅输出 warning/unknown。
+- **A2**：直接复用 `exploreSite()`；未访问同源链接列为 `explorationStatus: "unexplored"` 并记录 `unexploredReason`；页面原型由知识库 `page-patterns/page-types.json` 分类；错误→`failed/partial`；全部页面未访问→`failed`。
+- **A3**：9 维度（`functional/exception/boundary/permission/security/business_logic/data_consistency/compatibility/ux`）；P-CYCLE/R-CYCLE/D-CYCLE 持久化模板；删除类 `DELETE_UNSUPPORTED`、下载类 `DOWNLOAD_UNSUPPORTED` 等不被伪装为可执行；DSL 能力不足的场景标记 `automatable: false` + `unsupportedReason` 并写入 `design-gaps.json` 的 `unsupportedCapabilities`；设计门禁阻断项见 `knowledge/workflow-rules/coverage-gate.json`。
+- **A4**：逐条 `validateTestCase` + 项目隔离（`project === projectId`）+ `evaluateCasePreconditions`；未 opt-in 的 caution/destructive 按风险策略阻断；已 opt-in 但缺审批进入 `requiresApproval` 并返回 `nextAction: "approval_required"`；按 `runId/caseId` 复用已执行记录，不重复执行危险操作；`dryRun` 不启动浏览器。
+- **A5**：不信任 `passed`——缺少断言/证据判 `unverified`；`locator_failure/timeout/step_failure/unknown` 归为自动化故障（不计产品缺陷，`falsePositiveRisk: true`）；缺陷分类含 `FUNC/LOGIC/SECURITY/DATA/DESIGN/UX/COMPATIBILITY/ENVIRONMENT/AUTOMATION`；仅可设计修复的缺口（`closable !== false`）触发 `retest-request.json`；P0/P1 未执行/阻断缺口、严重缺陷、证据不足、补测预算耗尽进入 `gate.blockers`。
+- **A6**：六指标口径区分功能识别覆盖率、测试设计覆盖率、测试执行覆盖率、测试通过率、异常场景覆盖率、安全场景覆盖率；生成用例数不等于执行覆盖率；阻塞/跳过/未执行不计通过；质量门禁未通过或存在 critical/high 缺陷时发布建议为“不建议发布”；报告与执行记录/证据可追溯；支持 tester-bak 兼容的 `reports/{date}-{feature}-第{N}轮/`（`meta.json`、`05-测试交付报告.md`、`04-缺陷清单.md`、`测试报告.html`、`test-report.json`）。
+
+## 3. Orchestrator 状态机
+
+### 3.1 任务状态
+
+`CREATED / RUNNING / RETEST_REQUIRED / WAITING_APPROVAL / NEEDS_INPUT / BLOCKED / FAILED / CANCELLED / COMPLETED`
+
+阶段状态：`pending / running / completed / failed / blocked / cancelled / skipped`。
+
+阶段顺序固定：
+
+```text
+REQUIREMENT_ANALYSIS → PAGE_EXPLORATION → TEST_DESIGN → DESIGN_GATE
+→ TEST_EXECUTION → QUALITY_ASSESSMENT → (RETEST_REQUIRED → TEST_DESIGN …) → TEST_REPORT → COMPLETED
+```
+
+- `RETEST_REQUIRED`：A5 生成 `retest-request.json` 且预算允许时，`retestRounds += 1`、`retestHistory` 记录本轮请求，重置 `TEST_DESIGN…TEST_REPORT` 为 `pending`，第 N+1 轮从 `TEST_DESIGN` 开始；A1/A2 产物跨轮复用。
+- 补测预算（`maxRetestRounds`，默认 3）用尽时不再请求补测，剩余缺口通过质量门禁、`stats.retestBudgetExhausted`/报告风险分析保留。
+- `WAITING_APPROVAL`：`TEST_EXECUTION` 返回 `approval_required` 时暂停；`approve()` 校验 Risk Policy 后记录 `approvals` 并将 `TEST_EXECUTION` 重置为 `pending`；再次运行从 `TEST_EXECUTION` 继续，已执行用例按 `caseId/runId` 复用（包括跨轮）。
+- `NEEDS_INPUT`：缺少需求文件、缺少 Ego runtime、项目不一致等输入缺失；修复输入后 `resume`。
+- `BLOCKED`：设计门禁未通过或不可恢复的策略阻断；修复产物后 `resume`。
+- `FAILED`：阶段失败（重试 `maxStageRetries` 次后）或预算耗尽；`stats.failedAt` / `stats.remainingStages` 记录精确位置。
+- `CANCELLED`：`cancelTask()`（运行中中止）或 `AbortSignal` 触发；写入事件 `task:cancelled`。
+
+### 3.2 预算
+
+预算来自 `knowledge/workflow-rules/coverage-gate.json`，可全局（`OrchestratorOptions.budgets`）与按任务（`createTask({ budgets })` / CLI 选项）覆盖：
+
+| 预算 | 默认值 | 行为 |
+| --- | --- | --- |
+| `maxRetestRounds` | 3 | 允许的最大补测轮次；A5 与 Orchestrator 双重防护 |
+| `maxCasesPerTask` | 50 | A3 超出时截断，被截断场景改为 `automatable: false` 并记录预算原因 |
+| `maxAICalls` | 20 | `AIAssist` 超出后返回 `status: "budget"`，确定性流程继续 |
+| `stageTimeoutMs` | 120000 | 单阶段超时，阶段结果标记失败并写入超时原因 |
+| `maxTotalRunMs` | 900000 | 全流程累计时长（跨恢复累计），超限停止并输出 `remainingStages` |
+| `maxStageRetries` | 1 | 失败阶段自动重试次数（1 = 最多 2 次尝试） |
+
+### 3.3 恢复与一致性
+
+- `createTask` 对同一 `(projectId, taskId)` 已存在任务直接加载并返回 `resumed: true`，不重复创建；需求输入与批准记录合并规则不变。
+- 每次 `openTask/runTask/runStage` 先执行 `reconcileWorkflowState()`：
+  - 遗留 `running` 阶段重置为 `pending`（记录 issue）；
+  - `completed` 阶段产物缺失时重置该阶段及后续所有阶段；
+  - 任务标记 `COMPLETED` 但阶段未完成时回到可恢复状态并告警；
+  - 重新计算 `currentStage = firstPendingStage()`。
+- 阶段执行前持久化 `running` 状态与开始事件，结束后持久化 attempts/artifacts/错误/耗时；每个阶段保存 `AgentTask`（`agent-tasks/round-N-STAGE.json`）与 `AgentResult`（`agent-results/round-N-STAGE.json`）。
+- 取消/超时通过 `AbortSignal` 传递到 Agent 与 Runner；已执行且未审批的用例通过 `execution-summary.json` 复用，避免恢复后重复执行危险操作。
+
+## 4. 任务目录与数据隔离
+
+```text
+<workspaceRoot>/<safe(projectId)>/<safe(taskId)>/
+  workflow-state.json          # 工作流状态（schema/workflow-state.schema.json，绝不写 env/密钥）
+  events.jsonl                 # 追加式事件流（task:*/stage:*/retest:*/budget:*）
+  inputs/requirement.md        # 通过 requirementText 创建任务时保存
+  agent-tasks/round-N-STAGE.json
+  agent-results/round-N-STAGE.json
+  round-N/
+    requirement-analysis/requirement-analysis.json
+    page-exploration/{feature-map.json, page-exploration.json, snapshots/...}
+    test-design/{test-scenarios.json, test-cases.json, test-design-coverage.json, design-gaps.json}
+    design-gate/design-gate-result.json
+    test-execution/{execution-summary.json, runs/<runId>/..., evidence/<runId>/...}
+    quality-assessment/{quality-assessment.json, retest-request.json?}
+    test-report/{test-report.json, test-report.md, test-report.html, defects.md, coverage-analysis.json, unexecuted.json}
+```
+
+- `projectId/taskId/round/stage` 贯穿所有产物与 Agent 上下文；Agent 输入会校验 `projectId` 一致（项目数据隔离）。
+- `taskId` 在同项目内唯一；跨项目查找同一 `taskId` 会返回 `TASK_AMBIGUOUS`，必须指定 `projectId`。
+- 默认 workspace 为 `artifacts/test-ai`（`.gitignore` 忽略），测试产物/真实环境信息不入库。
+
+## 5. AI 接入层（`src/ai/`）
+
+- **接口**：`AIProvider { name, generate(input) }`，输入包含 `systemPrompt/userPrompt/responseSchema/temperature/signal/agentType/stage/callId`。
+- **供应商**：
+  - `MockAIProvider`（测试/离线演示）；
+  - `OpenAICompatibleProvider`（`POST ${baseUrl}/chat/completions`、Bearer Key、`response_format: json_object`、429/5xx 有限重试、4xx 不重试、超时/取消/HTTP/响应异常映射为 `AIProviderError`）；
+  - `createAIProviderFromEnv()` 从环境变量读取（`AUTOQA_AI_PROVIDER=none|mock|openai-compatible|openai`、`AUTOQA_AI_API_KEY`、`AUTOQA_AI_MODEL`、`AUTOQA_AI_BASE_URL`、`AUTOQA_AI_TIMEOUT_MS`、`AUTOQA_AI_MAX_RETRIES`）；默认 `none`（不启用 AI）。
+- **结构化输出**：`generateStructured()` 对非法 JSON / Schema 不符做有限修复重试（默认 2 次，上限 5），失败返回 `AIStructuredOutputError`，绝不伪造成功；Schema 不符的结果不会进入下一阶段。
+- **AIAssist**：统一包装 `suggest()`，返回 `used/skipped/unavailable/budget/cancelled`，任何失败都不抛出（`cancelled` 由 Agent 转为任务取消）；记录 `trace` 条目 `{ artifact: "ai-suggestion", agentType, stage, aiUsed, model?, note }`；`maxCalls` 预算由 Orchestrator 按任务剩余额度注入。
+- **机密保护**：`forbiddenSecrets`/`assertNoSecrets` 在调用前检查 Prompt，包含密钥即抛 `SECRET_DETECTED`；Prompt 只发送脱敏后的需求文本/功能摘要/场景摘要/确定性统计，不发送真实账号、密码、Token；报告与用例不写入凭据。
+- **调用日志**：`AICallLogger` 记录 callId/序号/供应商/模型/阶段/耗时/状态/字符数/token 计数到内存与可选 JSONL，不记录 Prompt 原文或敏感内容；`state.stats.aiCalls` 累计任务级 AI 调用次数。
+
+## 6. 知识库（`knowledge/`）
+
+所有规则以版本化 JSON/Markdown 存放并通过 `loadKnowledge()`（`src/knowledge/index.ts`）读取，不写死在 System Prompt：
+
+| 文件 | 内容 |
+| --- | --- |
+| `test-patterns/dimensions.json` | 9 个测试维度、标签、是否必需、优先级、P-CYCLE/R-CYCLE/D-CYCLE |
+| `test-patterns/tester-bak-methodology.md` | 从 tester-bak 迁移的方法论（参考规则） |
+| `page-patterns/page-types.json` | 11 种页面原型与 URL/标签/动作/能力判定规则 |
+| `security-rules/security-triggers.json` | 6 类安全能力（auth/permission/upload/download/input/data_operation）触发规则 |
+| `boundary-rules/boundary-rules.json` | 边界值规则 |
+| `quality-rules/defect-classification.json` | 缺陷分类、失败分类→缺陷/自动化映射、严重度映射、独立复核规则 |
+| `workflow-rules/coverage-gate.json` | 默认预算、设计门禁规则、写/删除/主操作/风险关键词 |
+
+## 7. 与现有能力的复用关系
+
+| 复用模块 | 在 P7 中的用途 |
+| --- | --- |
+| `src/core/runner.ts`、`src/core/schema.ts` | A4 执行用例：`validateTestCase`、`evaluateCasePreconditions`、`runCase`；不新增执行器 |
+| `src/ego/` | 唯一浏览器执行引擎（`EgoLiveRuntime` / `EgoLivePage`），由 orchestrator 注入，Agent 不自行启动浏览器 |
+| `src/explorer/` | A2 页面探索 `exploreSite()` 与 `FeatureMap` |
+| `src/judgment/` | 失败诊断分类作为 A5 缺陷/自动化问题判定输入 |
+| `src/coverage/` | 覆盖缺口口径参考；P7 覆盖统计在 A6 中重新定义六指标 |
+| `src/events/`、`src/evidence/`、`src/storage/` | Runner 执行过程中的事件、证据采集与 `FileResultStore` 落盘 |
+| `src/policies/risk-policy.ts` | A4 与审批环节沿用同一 Risk Policy；审批不能绕过 `allowCaution/allowDestructive` |
+| `src/reporting/` | A6 复用 `initReportRound()` 生成 tester-bak 兼容报告工作区与模板 |
+| `src/cli/` | 新增 `test-ai` 子命令（`src/cli/test-ai-command.ts`） |
+
+## 8. 安全边界
+
+- 仅在授权范围内测试；生产环境默认禁止破坏性和攻击性测试；`caution/destructive` 需显式 opt-in 与审批 ID，审批不能绕过项目级风险开关。
+- 上传安全测试使用无害夹具；XSS/注入使用无害探测；越权使用专用 A/B 测试账号与自有数据（`uploadFixturePaths` 仅声明夹具文件）。
+- 真实账号密码/Token 不进入 Prompt、用例、workflow-state 或报告；任务只持久化非敏感输入（`sanitizeInputs`）。
+- 未执行用例不算通过；未自动执行的安全场景、DSL 能力缺口、证据不足均在质量门禁/报告/未执行清单中如实披露。
+- 已执行过的危险操作通过 `caseId/runId` 复用，不在恢复/审批后自动重复执行。

@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "source": "tester-bak/.cursor/skills/web-test-advanced-agent/test-point-identification.md",
+  "description": "页面原型识别规则与页面原型测试模板",
+  "types": [
+    "LIST",
+    "CRUD",
+    "CRUD_LIST",
+    "FORM",
+    "DETAIL",
+    "AUTH",
+    "UPLOAD",
+    "DOWNLOAD",
+    "DASHBOARD",
+    "WORKFLOW",
+    "UNKNOWN"
+  ],
+  "detection": [
+    {
+      "pageType": "AUTH",
+      "urlPatterns": ["login", "signin", "sign-in", "auth", "oauth"],
+      "labelPatterns": ["登录", "注册", "认证", "授权", "找回密码"]
+    },
+    {
+      "pageType": "CRUD_LIST",
+      "actionPatterns": ["新增", "添加", "新建", "创建", "编辑", "修改", "删除"],
+      "minActionHits": 3
+    },
+    {
+      "pageType": "UPLOAD",
+      "capabilities": ["upload"],
+      "labelPatterns": ["上传", "导入文件"]
+    },
+    {
+      "pageType": "DOWNLOAD",
+      "capabilities": ["download"],
+      "labelPatterns": ["下载", "导出"]
+    },
+    {
+      "pageType": "WORKFLOW",
+      "labelPatterns": ["审批", "审核", "驳回", "工作流", "流转", "approve", "workflow"]
+    },
+    {
+      "pageType": "DASHBOARD",
+      "labelPatterns": ["仪表盘", "工作台", "dashboard"],
+      "urlPatterns": ["dashboard", "overview"]
+    },
+    {
+      "pageType": "DETAIL",
+      "labelPatterns": ["详情", "detail"],
+      "urlPatterns": ["/detail", "detail/"]
+    },
+    {
+      "pageType": "FORM",
+      "capabilities": ["input", "submit"]
+    },
+    {
+      "pageType": "LIST",
+      "capabilities": ["list"]
+    }
+  ],
+  "templates": {
+    "LIST": {
+      "description": "列表查询页：验证查询、分页、空数据与筛选条件边界",
+      "dimensions": ["functional", "exception", "boundary", "permission", "security", "business_logic", "data_consistency"],
+      "sampleScenarios": ["列表默认加载数据", "空查询条件提交", "分页/每页数量边界", "超长查询关键词"]
+    },
+    "CRUD": {
+      "description": "增删改查页：验证新增、编辑、删除及持久化",
+      "dimensions": ["functional", "exception", "boundary", "permission", "security", "business_logic", "data_consistency"],
+      "sampleScenarios": ["新增数据成功", "必填项为空提示", "字段超长校验", "编辑后重新读取", "删除后重新读取"]
+    },
+    "CRUD_LIST": {
+      "description": "列表 + 增删改查组合页",
+      "dimensions": ["functional", "exception", "boundary", "permission", "security", "business_logic", "data_consistency"],
+      "sampleScenarios": ["列表默认加载", "新增数据成功", "编辑数据成功", "删除数据成功", "重复提交数据隔离"]
+    },
+    "FORM": {
+      "description": "表单页：验证提交、校验、边界与持久化",
+      "dimensions": ["functional", "exception", "boundary", "permission", "security", "business_logic", "data_consistency"],
+      "sampleScenarios": ["填写合法数据提交成功", "空输入提交保持可用", "超长输入提交", "重复提交"]
+    },
+    "DETAIL": {
+      "description": "详情页：验证字段展示、越权访问与只读一致性",
+      "dimensions": ["functional", "exception", "boundary", "permission", "security", "business_logic", "data_consistency"],
+      "sampleScenarios": ["详情字段完整展示", "不存在的对象标识访问", "越权访问其他对象详情"]
+    },
+    "AUTH": {
+      "description": "登录与权限页：验证认证、会话、失败提示",
+      "dimensions": ["functional", "exception", "boundary", "permission", "security", "business_logic", "data_consistency"],
+      "sampleScenarios": ["正确凭据登录成功", "错误凭据登录失败提示", "未登录访问受保护页面", "退出登录会话失效"]
+    },
+    "UPLOAD": {
+      "description": "文件上传页：验证文件类型、大小、名称与保存结果",
+      "dimensions": ["functional", "exception", "boundary", "permission", "security", "business_logic", "data_consistency"],
+      "sampleScenarios": ["上传合法文件成功", "不允许的文件类型", "超过大小限制的文件", "文件名特殊字符"]
+    },
+    "DOWNLOAD": {
+      "description": "文件下载页：验证登录鉴权、授权与对象越权",
+      "dimensions": ["functional", "exception", "boundary", "permission", "security", "business_logic", "data_consistency"],
+      "sampleScenarios": ["授权用户下载文件", "未登录下载被拒绝", "下载他人对象被拒绝"]
+    },
+    "DASHBOARD": {
+      "description": "仪表盘页：验证数据展示、空数据与权限可见性",
+      "dimensions": ["functional", "exception", "boundary", "permission", "security", "business_logic", "data_consistency"],
+      "sampleScenarios": ["指标区域加载完成", "无数据状态展示", "低权限角色可见范围"]
+    },
+    "WORKFLOW": {
+      "description": "审批与业务流转页：验证状态流转、前置条件与角色权限",
+      "dimensions": ["functional", "exception", "boundary", "permission", "security", "business_logic", "data_consistency"],
+      "sampleScenarios": ["提交后进入待审批", "越级审批被拒绝", "重复审批被拒绝"]
+    },
+    "UNKNOWN": {
+      "description": "未知页面类型：保守生成通用功能与安全场景"
+    }
+  }
+}

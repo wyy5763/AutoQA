@@ -1,0 +1,44 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://autoqa.local/schemas/retest-request.schema.json",
+  "title": "AutoQA P7 Retest Request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["requestId", "reason", "gaps", "requiredAction", "priority"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "requestId": { "type": "string", "minLength": 1 },
+    "round": { "type": "integer", "minimum": 1 },
+    "reason": { "type": "string", "minLength": 1 },
+    "gaps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["featureId", "category", "missingScenario"],
+        "properties": {
+          "featureId": { "type": "string", "minLength": 1 },
+          "category": {
+            "enum": [
+              "functional",
+              "exception",
+              "boundary",
+              "permission",
+              "security",
+              "business_logic",
+              "data_consistency",
+              "compatibility",
+              "ux",
+              "execution"
+            ]
+          },
+          "missingScenario": { "type": "string", "minLength": 1 },
+          "priority": { "enum": ["P0", "P1", "P2", "P3"] }
+        }
+      }
+    },
+    "requiredAction": { "const": "test_design" },
+    "priority": { "enum": ["P0", "P1", "P2", "P3"] }
+  }
+}

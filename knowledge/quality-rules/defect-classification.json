@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "source": "tester-bak/.cursor/skills/web-test-advanced-agent/deep-quality-analysis.md",
+  "description": "缺陷类型、失败诊断到缺陷的确定性映射与质量门禁规则",
+  "categories": {
+    "FUNC": "功能缺陷",
+    "LOGIC": "业务逻辑缺陷",
+    "SECURITY": "安全缺陷",
+    "DATA": "数据缺陷",
+    "DESIGN": "设计缺陷",
+    "UX": "体验缺陷",
+    "COMPATIBILITY": "兼容性缺陷",
+    "ENVIRONMENT": "环境缺陷",
+    "AUTOMATION": "自动化/脚本缺陷"
+  },
+  "failureMapping": {
+    "assertion_failure": { "target": "defect", "category": "FUNC" },
+    "page_error": { "target": "defect", "category": "FUNC", "maxSeverity": "high" },
+    "console_error": { "target": "defect", "category": "FUNC", "maxSeverity": "medium" },
+    "http_error": { "target": "defect", "category": "FUNC" },
+    "network_failure": { "target": "defect", "category": "FUNC" },
+    "locator_failure": { "target": "automation", "category": "AUTOMATION", "falsePositiveRisk": true },
+    "timeout": { "target": "automation", "category": "AUTOMATION", "falsePositiveRisk": true },
+    "step_failure": { "target": "automation", "category": "AUTOMATION", "falsePositiveRisk": true },
+    "unknown": { "target": "automation", "category": "AUTOMATION", "falsePositiveRisk": true },
+    "policy_blocked": { "target": "automation", "category": "AUTOMATION", "blocked": true },
+    "missing_secret": { "target": "automation", "category": "AUTOMATION", "blocked": true },
+    "cancelled": { "target": "automation", "category": "AUTOMATION", "blocked": true }
+  },
+  "severityByPriority": { "P0": "critical", "P1": "high", "P2": "medium", "P3": "low" },
+  "severityRank": { "critical": 4, "high": 3, "medium": 2, "low": 1 },
+  "independentReview": {
+    "requireAssertionsForPassed": true,
+    "requireEvidenceForPassed": true,
+    "note": "自动化脚本故障（定位失败、超时、步骤异常、未知错误、策略阻塞）不得直接计入产品缺陷"
+  }
+}

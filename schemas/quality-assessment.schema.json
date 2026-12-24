@@ -1,0 +1,109 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://autoqa.local/schemas/quality-assessment.schema.json",
+  "title": "AutoQA P7 Quality Assessment",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["projectId", "taskId", "defects", "automationIssues", "coverageGaps", "gate", "summary"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "projectId": { "type": "string", "minLength": 1 },
+    "taskId": { "type": "string", "minLength": 1 },
+    "generatedAt": { "type": "string" },
+    "defects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "defectId",
+          "category",
+          "severity",
+          "title",
+          "description",
+          "evidenceRefs",
+          "sourceRefs"
+        ],
+        "properties": {
+          "defectId": { "type": "string", "minLength": 1 },
+          "category": {
+            "enum": [
+              "FUNC",
+              "LOGIC",
+              "SECURITY",
+              "DATA",
+              "DESIGN",
+              "UX",
+              "COMPATIBILITY",
+              "ENVIRONMENT",
+              "AUTOMATION"
+            ]
+          },
+          "severity": { "enum": ["critical", "high", "medium", "low"] },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "caseId": { "type": "string" },
+          "runId": { "type": "string" },
+          "scenarioId": { "type": "string" },
+          "evidenceRefs": { "type": "array", "items": { "type": "string" } },
+          "sourceRefs": { "type": "array", "items": { "type": "string" } },
+          "suggestion": { "type": "string" },
+          "confirmed": { "type": "boolean" }
+        }
+      }
+    },
+    "automationIssues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["issueId", "category", "title"]
+      }
+    },
+    "coverageGaps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["gapId", "featureId", "dimension", "missingScenario", "category", "severity"],
+        "properties": {
+          "gapId": { "type": "string", "minLength": 1 },
+          "featureId": { "type": "string", "minLength": 1 },
+          "dimension": { "type": "string" },
+          "missingScenario": { "type": "string" },
+          "category": {
+            "enum": [
+              "functional",
+              "exception",
+              "boundary",
+              "permission",
+              "security",
+              "business_logic",
+              "data_consistency",
+              "compatibility",
+              "ux",
+              "execution"
+            ]
+          },
+          "severity": { "enum": ["critical", "high", "medium", "low"] },
+          "suggestedAction": { "type": "string" },
+          "closable": { "type": "boolean" }
+        }
+      }
+    },
+    "gate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["passed", "blockers", "disclosures"],
+      "properties": {
+        "passed": { "type": "boolean" },
+        "blockers": { "type": "array", "items": { "type": "string" } },
+        "disclosures": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "summary": { "type": "object", "additionalProperties": true },
+    "qualityConclusion": { "type": "string" },
+    "retestRequested": { "type": "boolean" },
+    "retestRequestRef": { "type": "string" }
+  }
+}

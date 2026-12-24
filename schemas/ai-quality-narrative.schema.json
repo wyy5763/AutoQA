@@ -1,0 +1,24 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://autoqa.local/schemas/ai-quality-narrative.schema.json",
+  "title": "AutoQA P7 AI Quality Narrative",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["qualityConclusion", "defectSuggestions", "warnings"],
+  "properties": {
+    "qualityConclusion": { "type": "string", "minLength": 1 },
+    "defectSuggestions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["defectId", "suggestion"],
+        "properties": {
+          "defectId": { "type": "string", "minLength": 1 },
+          "suggestion": { "type": "string" }
+        }
+      }
+    },
+    "warnings": { "type": "array", "items": { "type": "string" } }
+  }
+}

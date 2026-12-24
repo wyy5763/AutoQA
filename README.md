@@ -2,7 +2,7 @@
 
 AI-driven Web testing agent built around **Ego as the primary browser execution engine**.
 
-> Status: P1 (live Ego integration), P2 (Intelligent Explorer), P3 + P3.1/P3.2/P3.2.2 (execution engine, safety foundations, execution hardening, diagnosis correlation, event attribution), P4 (network/console event capture + failure diagnosis), P4.1 (self-contained HTML report), P5 (coverage-gap analysis + dry-run supplemental cases), P5.1 (three coverage dimensions, step/assertion matching, integrity validation, advisory semantic matching, conservative risk policy), P5.2 (multi-case aggregation, latest-execution-record selection, configurable coverage policies, requirement→feature→case three-layer links), P5.3 (trusted mappings with human review queue, generalized-label protection, unified execution records + Run Store, five trusted coverage metrics, formal-stat gating, Markdown/HTML coverage reports) and P5.3.1 (conservative default trust policy, non-overwriting Run Store history, broader generic/table-label protection, real tester-bak data audit) are working. AutoQA can validate strict Test DSL v0.3 cases, apply risk policy and secret redaction, drive a real Ego browser through expanded actions, mask sensitive fields in screenshot evidence, read semantic snapshots, capture network/console events over CDP with accurate step attribution, diagnose failures deterministically, explore a multi-page site into a persisted feature map, persist run results/events/history, render a readable HTML report, and analyze feature/requirement/case coverage gaps with auditable mapping/execution evidence and generate dry-run supplemental candidates.
+> Status: P1 (live Ego integration), P2 (Intelligent Explorer), P3 + P3.1/P3.2/P3.2.2 (execution engine, safety foundations, execution hardening, diagnosis correlation, event attribution), P4 (network/console event capture + failure diagnosis), P4.1 (self-contained HTML report), P5 (coverage-gap analysis + dry-run supplemental cases), P5.1 (three coverage dimensions, step/assertion matching, integrity validation, advisory semantic matching, conservative risk policy), P5.2 (multi-case aggregation, latest-execution-record selection, configurable coverage policies, requirement→feature→case three-layer links), P5.3 (trusted mappings with human review queue, generalized-label protection, unified execution records + Run Store, five trusted coverage metrics, formal-stat gating, Markdown/HTML coverage reports), P5.3.1 (conservative default trust policy, non-overwriting Run Store history, broader generic/table-label protection, real tester-bak data audit), P5.3.2/P5.3.3 (coverage audit hardening, execution history integrity/migration, mapping sampling, tester-bak-compatible report workspace and test overview with locking/atomic publish/archive-first delivery) and P7 (six fixed business agents A1–A6, orchestration state machine with budgets/resume/retest loop, AI provider layer with structured output/fallback/logging, knowledge base, `autoqa test-ai` CLI) are working. AutoQA can validate strict Test DSL v0.3 cases, apply risk policy and secret redaction, drive a real Ego browser through expanded actions, mask sensitive fields in screenshot evidence, read semantic snapshots, capture network/console events over CDP with accurate step attribution, diagnose failures deterministically, explore a multi-page site into a persisted feature map, persist run results/events/history, render a readable HTML report, analyze feature/requirement/case coverage gaps with auditable mapping/execution evidence and generate dry-run supplemental candidates, and run a six-stage requirement→exploration→design→execution→quality→report workflow with design/quality gates, retest loop, report workspace and advisory-only AI.
 
 ## Product principles
 
@@ -15,13 +15,25 @@ AI-driven Web testing agent built around **Ego as the primary browser execution 
 ## Architecture
 
 ```text
-AI Agent Orchestrator
-  ├─ Requirement Analyst
-  ├─ Intelligent Explorer
-  ├─ Test Designer
-  ├─ Smart Test Runner
-  ├─ Quality Judge
-  └─ Report Agent          (planned)
+CLI: autoqa test-ai <init|run|stage|status|approve|cancel|report>
+          │
+AgentOrchestrator (P7, src/orchestrator/)          — scheduling infrastructure, not a seventh agent
+  ├─ State machine: CREATED → REQUIREMENT_ANALYSIS → PAGE_EXPLORATION → TEST_DESIGN
+  │                 → DESIGN_GATE → TEST_EXECUTION → QUALITY_ASSESSMENT
+  │                 → (RETEST_REQUIRED → TEST_DESIGN loop) → TEST_REPORT → COMPLETED
+  ├─ Budgets: maxRetestRounds / maxCasesPerTask / maxAICalls / stageTimeoutMs / maxTotalRunMs / maxStageRetries
+  └─ Resume / cancellation / concurrent-run lock / approval gate / project isolation
+          │
+Six fixed business agents (src/agents/)
+  ├─ A1 Requirement Analysis  (requirement-analysis/)  → modules, features, rules, roles, source refs, unknowns
+  ├─ A2 Page Exploration      (page-exploration/)       → reuses src/explorer/, page prototypes, unexplored reasons
+  ├─ A3 Test Design           (test-design/)            → 9 dimensions, scenarios, DSL v0.3 cases, design gate
+  ├─ A4 Test Execution        (test-execution/)         → reuses core runner.ts → src/ego/ (Ego only, no AI)
+  ├─ A5 Quality Assessment    (quality-assessment/)     → independent review, defects, gaps, retest request
+  └─ A6 Test Report           (test-report/)            → 6 metrics, defects, coverage, tester-bak workspace
+          │
+AI assist layer (src/ai/)     — advisory only: provider, structured JSON, timeout/fallback, budget, logs, secrets guard
+Knowledge base (knowledge/)   — versioned dimensions/pages/security/boundary/defect/gate rules + tester-bak methodology
           │
 AutoQA Core
   ├─ Test DSL v0.3 + JSON Schema Validation (Ajv)
@@ -36,6 +48,7 @@ AutoQA Core
   ├─ HTML Report Generator (steps + assertions + evidence + events + diagnosis)
   ├─ Intelligent Explorer (feature map + snapshots + API capture)
   ├─ Coverage Gap Analyzer (requirements ↔ pages ↔ cases + dry-run supplement)
+  ├─ Report Workspace + Test Overview (tester-bak compatible reports/, test-matrix.json)
   └─ Result Model
           │
 Ego Adapter (only browser boundary)
@@ -94,9 +107,15 @@ src/
     html.ts      # self-contained HTML coverage report
     io.ts        # feature map / requirements / case directory / alias / policy / semantic suggestion / mappings / execution record loaders
     index.ts     # public coverage module exports
-  cli/           # `autoqa doctor` / `validate` / `run` / `report` / `explore` / `coverage` / `supplement`
+  cli/           # `autoqa` CLI: doctor / validate / run / report / explore / coverage / supplement / test-ai
+  ai/            # P7 AI provider layer: provider interface, mock + OpenAI-compatible, structured output, AIAssist, call logs
+  agents/        # P7 six fixed business agents A1–A6 (base/ + requirement-analysis / page-exploration / test-design / test-execution / quality-assessment / test-report)
+  orchestrator/  # P7 workflow state machine, task/retry/retest managers, workflow store
+  knowledge/     # P7 knowledge loader (loadKnowledge, requiredDimensions, ...)
+knowledge/       # P7 versioned rules (dimensions, tester-bak methodology, page types, security triggers, boundary rules, defect classification, design gate + budgets)
 schemas/
   test-case.schema.json # Test DSL v0.3 JSON Schema
+  agent-task.schema.json / agent-result.schema.json / workflow-state.schema.json / ... # P7 agent protocol + stage output schemas (14 new)
 examples/
   p1-smoke.ts    # live P1 acceptance flow against a local fixture
   p1-smoke/case.json / login.html
@@ -109,8 +128,11 @@ examples/
   p531-real-audit.ts # tester-bak 习思三期 real-data migration/association audit (JSON/MD)
   explorer-smoke.ts # live P2 exploration against a multi-page fixture
   explorer-site/ # multi-page fixture site + local server helper
-tests/           # unit tests + live Ego tests (auto-skip when Ego is absent)
-docs/            # architecture, DSL, coverage, report workspace, migration notes
+  p7-smoke.ts    # P7 offline six-agent workflow smoke (in-memory Ego stand-in + local fixture)
+  p7-live-smoke.ts # P7 live six-agent workflow smoke with real Ego against a local fixture
+  ai-provider.ts # AI layer demo: structured output repair, AIAssist budget/fallback, env config, call log
+tests/           # unit tests + live Ego tests (auto-skip when Ego is absent); P7 tests: p7-ai / p7-agents-design / p7-agents-execution / p7-orchestrator
+docs/            # architecture, DSL, coverage, report workspace, migration notes, P7 architecture/protocol/prompts/dsl-gaps/acceptance
 ```
 
 ## Requirements
@@ -274,9 +296,45 @@ npm run cli -- run cases/cleanup.json \
   --allow-destructive \
   --approval-id CHG-2042 \
   --approved-by qa-lead
+
+# P7 six-agent workflow smoke (offline in-memory Ego stand-in + local fixture)
+npm run smoke:p7
+
+# P7 six-agent workflow smoke with real Ego against a local fixture (no production site)
+npm run smoke:p7-live
+
+# P7 AI layer demo (mock/scripted provider; no real API key required)
+npm run example:ai-provider
 ```
 
-For the CLI example above, serve `examples/p1-smoke/` with any static server on port 4173 (the page has no external dependencies).
+### P7: `autoqa test-ai` (six-agent workflow)
+
+```bash
+# Create a task from a requirement file (or --requirement-text) and run the full workflow
+npm run cli -- test-ai init --project p7-demo --task T-001 \
+  --requirement requirements.md \
+  --project-url http://127.0.0.1:4173/index.html \
+  --environment test --feature 示例系统 --author qa
+
+# Run / resume (idempotent; completed stages are kept, unexecuted cases are reused by runId/caseId)
+npm run cli -- test-ai run --project p7-demo --task T-001
+npm run cli -- test-ai resume --project p7-demo --task T-001
+
+# Run a single stage, inspect status, approve waiting caution cases, cancel, list report files
+npm run cli -- test-ai stage --project p7-demo --task T-001 --stage TEST_DESIGN
+npm run cli -- test-ai status --project p7-demo --task T-001 --json
+npm run cli -- test-ai approve --project p7-demo --task T-001 --all --continue
+npm run cli -- test-ai cancel --project p7-demo --task T-001
+npm run cli -- test-ai report --project p7-demo --task T-001
+```
+
+- **Options**: `--workspace <dir>` (default `artifacts/test-ai`), `--reports-root <dir>` (default `reports`), `--base-url`, `--allow-caution`, `--allow-destructive`, `--approval-id`, `--approved-by`, `--max-cases`, `--max-retest-rounds`, `--max-ai-calls`, `--max-stages`, `--budgets <file>`, `--json`.
+- **Exit codes**: `0` COMPLETED/RUNNING/CREATED/RETEST_REQUIRED, `2` BLOCKED/FAILED, `3` WAITING_APPROVAL, `4` NEEDS_INPUT, `5` CANCELLED, `1` argument/config/task errors.
+- **Task layout**: `<workspace>/<projectId>/<taskId>/{workflow-state.json, events.jsonl, agent-tasks/, agent-results/, round-N/...}`. Task artifacts, `artifacts/` and `reports/` are git-ignored and never committed.
+- **AI configuration** (all optional; environment variables only, never stored in cases/results/state): `AUTOQA_AI_PROVIDER=none|mock|openai-compatible|openai` (default `none`), `AUTOQA_AI_API_KEY`, `AUTOQA_AI_MODEL`, `AUTOQA_AI_BASE_URL`, `AUTOQA_AI_TIMEOUT_MS`, `AUTOQA_AI_MAX_RETRIES`. Without AI, the workflow still runs fully deterministically; AI only contributes advisory structured suggestions.
+- **Safety**: test only within authorization; production destructive/attack testing is forbidden by default; `caution`/`destructive` cases require explicit opt-in **and** approval (approval cannot bypass risk switches); prompts never contain real passwords/tokens; the report and cases never write credentials.
+
+For the CLI examples above, serve `examples/p1-smoke/` with any static server on port 4173 (the page has no external dependencies).
 
 ## Verified Ego API mapping (0.6.5.39 / guide v2.3.1)
 
@@ -408,6 +466,17 @@ See [docs/coverage.md](docs/coverage.md) for the full data model, options and ma
 
 See [docs/report-workspace.md](docs/report-workspace.md) for the full layout, options, schema, real-data drill (习思三期: 287 cases / 217 executed / 70 unexecuted / 75.6%) and tester-bak comparison.
 
+## Six-agent workflow (P7)
+
+P7 adds a six-stage agent workflow on top of the existing deterministic engine (no new execution engine, no Playwright path, no duplicated explorer/reporting):
+
+- **Six fixed business agents**: A1 requirement analysis (`requirement-analysis.json` with modules/features/rules/roles/source refs/unknowns), A2 page exploration (reuses `src/explorer/`, page prototypes, unexplored reasons), A3 test design (9 dimensions, `test-scenarios.json`, DSL v0.3 `test-cases.json` validated by `validateTestCase`, `test-design-coverage.json`, `design-gaps.json`, design gate), A4 test execution (reuses `runCase` → Ego only; risk preflight/approval gating; evidence; no AI calls), A5 quality assessment (independent review, defect classification, automation-fault separation, coverage gaps, quality gate, `retest-request.json`), A6 test report (six distinguished coverage metrics, defects, unexecuted list, HTML/Markdown/JSON, tester-bak workspace).
+- **Orchestrator** (`src/orchestrator/`): state machine `CREATED → REQUIREMENT_ANALYSIS → PAGE_EXPLORATION → TEST_DESIGN → DESIGN_GATE → TEST_EXECUTION → QUALITY_ASSESSMENT → (RETEST_REQUIRED → TEST_DESIGN loop) → TEST_REPORT → COMPLETED`, plus `WAITING_APPROVAL / NEEDS_INPUT / BLOCKED / FAILED / CANCELLED`; budgets (`maxRetestRounds=3`, `maxCasesPerTask=50`, `maxAICalls=20`, `stageTimeoutMs=120000`, `maxTotalRunMs=900000`, `maxStageRetries=1`); resume/consistency checks, completed stages preserved, unexecuted results reused by `runId/caseId`, project/task/run isolation, concurrent-run lock, approval gate, staged execution.
+- **AI layer** (`src/ai/`): `AIProvider` interface, `MockAIProvider`, `OpenAICompatibleProvider`, `generateStructured` with bounded JSON repair and strict Schema validation, `AIAssist` with timeout/cancel/fallback/budget, call logger with token counts (no prompt text/secrets), secret guard; default disabled (`AUTOQA_AI_PROVIDER=none`).
+- **Knowledge base** (`knowledge/`): versioned JSON/Markdown rules (dimensions, tester-bak methodology, page types, security triggers, boundary rules, defect classification, design gate + budgets) loaded through `src/knowledge/`.
+- **DSL capability gaps**: `docs/p7-dsl-gaps.md` records the 11 capability gaps (attribute/form-value/network-status/api-code/response-field/data-reread/regex/schema assertions, fixtures, cleanup, account context) and their `CAP-*` IDs; DSL v0.3 is unchanged and non-automatable scenarios are disclosed instead of being disguised as executable.
+- **Verification**: `npm test` (199 tests incl. 50 P7 tests), `npm run smoke:p7` (offline), `npm run smoke:p7-live` (real Ego against a local fixture), `autoqa test-ai` CLI; see [docs/p7-acceptance.md](docs/p7-acceptance.md). The real authorized test-environment 12-step acceptance has **not** been executed yet (requires user-provided authorized test environment and seeded defect data).
+
 ## Current implementation status
 
 - [x] Initial architecture and project conventions
@@ -435,10 +504,12 @@ See [docs/report-workspace.md](docs/report-workspace.md) for the full layout, op
 - [x] P5.3.2 Coverage audit hardening (atomic Run Store writes/concurrency/corruption diagnostics, coverage audit report layer with four-state conclusion and details/evidence/anomalies, real-project audit CLI with missing-data failure and baseline comparison, seeded mapping sampling + human annotation accuracy, execution history integrity/migration with dry-run/backup/quarantine/idempotency/post-integrity, CI TAP summaries with explicit real-audit and Ego Live status)
 - [x] Report workspace and test overview (tester-bak-compatible `reports/` round folders, `meta.json`, `test-matrix.json` incremental merge, `test-overview.html` + round `测试总览.html`, unexecuted-case visibility, post-run overview prompt, `workspace init` / `overview` CLI)
 - [x] P5.3.3 report workspace reliability (cross-project `runs-dir` isolation with warnings, `runId` execution dedupe + same-minute multi-run retention + legacy compatibility, project-level file lock + atomic matrix publish + stale lock recovery, exclusive round directory creation, archive-first delivery with `archive-manifest.json`/`RunArchiveError` and retryable `workspace repair-archive`)
-- [ ] Agent orchestration (P6–P8: judgment integration, six-stage workflow, knowledge base)
+- [x] P7 six-stage agent collaboration (six fixed business agents A1–A6, Orchestrator state machine/budgets/resume/retest loop/approval gate/project isolation, AI provider layer with structured output/fallback/budget/logs/secret guard, versioned knowledge base, 14 new JSON Schemas, six System Prompts, `autoqa test-ai` CLI, `smoke:p7` + `smoke:p7-live` + `example:ai-provider`, DSL capability-gap inventory `docs/p7-dsl-gaps.md`, docs/acceptance)
+- [ ] Real authorized test-environment 12-step acceptance (requires user-authorized test environment, seeded defects and test accounts)
+- [ ] P8+ planned: DSL capability extensions from `docs/p7-dsl-gaps.md`, real AI provider integration test, further workflow hardening
 
 ## Safety and correctness
 
 Do not run destructive actions against production systems. Mark test cases with an explicit environment and risk level; caution/destructive cases are blocked unless explicitly opted in with an approval id. Secrets are injected through environment variables, resolved before execution, and masked from results, events and snapshot evidence.
 
-See [docs/architecture.md](docs/architecture.md), [docs/test-case-dsl.md](docs/test-case-dsl.md), [docs/coverage.md](docs/coverage.md) and [docs/report-workspace.md](docs/report-workspace.md).
+See [docs/architecture.md](docs/architecture.md), [docs/test-case-dsl.md](docs/test-case-dsl.md), [docs/coverage.md](docs/coverage.md), [docs/report-workspace.md](docs/report-workspace.md), [docs/p7-agent-architecture.md](docs/p7-agent-architecture.md), [docs/p7-agent-protocol.md](docs/p7-agent-protocol.md), [docs/p7-agent-prompts.md](docs/p7-agent-prompts.md), [docs/p7-dsl-gaps.md](docs/p7-dsl-gaps.md) and [docs/p7-acceptance.md](docs/p7-acceptance.md).

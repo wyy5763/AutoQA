@@ -1,0 +1,39 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://autoqa.local/schemas/ai-page-type-suggestion.schema.json",
+  "title": "AutoQA P7 AI Page Type Suggestion",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["pageTypes", "warnings"],
+  "properties": {
+    "pageTypes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["url", "pageType"],
+        "properties": {
+          "url": { "type": "string", "minLength": 1 },
+          "pageType": {
+            "enum": [
+              "LIST",
+              "CRUD",
+              "CRUD_LIST",
+              "FORM",
+              "DETAIL",
+              "AUTH",
+              "UPLOAD",
+              "DOWNLOAD",
+              "DASHBOARD",
+              "WORKFLOW",
+              "UNKNOWN"
+            ]
+          },
+          "confidence": { "type": "string" },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "warnings": { "type": "array", "items": { "type": "string" } }
+  }
+}

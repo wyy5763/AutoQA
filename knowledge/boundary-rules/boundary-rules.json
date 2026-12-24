@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "source": "tester-bak/.cursor/skills/web-test-advanced-agent/deep-quality-analysis.md",
+  "description": "边界与异常输入规则（长度、空值、特殊字符、临界值）",
+  "rules": [
+    {
+      "id": "BND-EMPTY",
+      "dimension": "exception",
+      "title": "空输入提交保持页面可用",
+      "description": "不填写内容直接触发提交/查询操作，系统应保持可用并给出合理提示而不是崩溃",
+      "applicability": "input",
+      "automatable": true,
+      "value": ""
+    },
+    {
+      "id": "BND-LONG",
+      "dimension": "boundary",
+      "title": "超长输入（256 字符）提交",
+      "description": "输入 256 字符的常规文本后提交，系统应截断或提示且不崩溃",
+      "applicability": "input",
+      "automatable": true,
+      "valueLength": 256,
+      "fillCharacter": "A"
+    },
+    {
+      "id": "BND-SPECIAL",
+      "dimension": "boundary",
+      "title": "特殊字符与首尾空格输入",
+      "description": "输入特殊字符、首尾空格的文本，验证清洗、转义与校验提示",
+      "applicability": "input",
+      "automatable": false,
+      "unsupportedReason": "需要业务文案/数据清洗断言，DSL v0.3 暂不支持"
+    }
+  ],
+  "exclusions": {
+    "noInput": "该功能不涉及文本输入，异常/边界输入场景不适用",
+    "uploadOnly": "该功能为文件上传操作，文本输入校验场景不适用，上传异常场景由安全维度覆盖"
+  }
+}

@@ -8,6 +8,7 @@ import { TestCaseValidationError, validateTestCase } from "../core/schema.js";
 import type { RiskApproval } from "../policies/risk-policy.js";
 import type { TestResult } from "../core/types.js";
 import { EgoLiveRuntime } from "../ego/live-adapter.js";
+import { testAiCommand } from "./test-ai-command.js";
 import { inspectEgoRuntime } from "../ego/runtime-info.js";
 import { exploreSite } from "../explorer/explorer.js";
 import type { ExploreOptions, ExploreResult } from "../explorer/types.js";
@@ -128,6 +129,7 @@ Usage:
   autoqa mapping-accuracy [options]
   autoqa integrity [options]
   autoqa migrate-executions [options]
+  autoqa test-ai <init|run|stage|status|approve|cancel|report> [options]  (see: autoqa test-ai --help)
   autoqa --help
 
 Commands:
@@ -145,6 +147,7 @@ Commands:
   mapping-accuracy Compute a mapping accuracy report from an existing sample + annotation file
   integrity Check execution history integrity (legacy matrix, run store, runs dir) and report issues/quarantine
   migrate-executions Migrate legacy/runs/records execution history into a Run Store with backup and dry-run
+  test-ai   P7 six-agent workflow: init/run/stage/status/approve/cancel/report (full-auto and staged modes)
 
 Run options:
   --base-url <url>         Base URL for relative goto steps
@@ -380,6 +383,9 @@ async function main(argv: string[]): Promise<void> {
       return;
     case "migrate-executions":
       await migrateExecutionsCommand(rest);
+      return;
+    case "test-ai":
+      await testAiCommand(rest);
       return;
     default:
       console.error(`Unknown command: ${command}\n`);

@@ -1,0 +1,43 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://autoqa.local/schemas/test-report.schema.json",
+  "title": "AutoQA P7 Test Report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "projectId",
+    "taskId",
+    "generatedAt",
+    "overview",
+    "metrics",
+    "defects",
+    "coverage",
+    "unexecuted",
+    "qualityConclusion",
+    "releaseRecommendation",
+    "traceability"
+  ],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "projectId": { "type": "string", "minLength": 1 },
+    "taskId": { "type": "string", "minLength": 1 },
+    "generatedAt": { "type": "string" },
+    "overview": { "type": "object", "additionalProperties": true },
+    "metrics": { "type": "object", "additionalProperties": true },
+    "defects": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+    "coverage": { "type": "object", "additionalProperties": true },
+    "unexecuted": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+    "qualityConclusion": { "type": "string" },
+    "releaseRecommendation": { "type": "string" },
+    "riskAnalysis": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+    "retestHistory": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+    "traceability": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["artifact"]
+      }
+    }
+  }
+}

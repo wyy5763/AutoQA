@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "source": "tester-bak/.cursor/skills/web-test-advanced-agent/test-point-identification.md",
+  "description": "测试维度与数据一致性循环规则（P-CYCLE / R-CYCLE / D-CYCLE）",
+  "dimensions": [
+    {
+      "dimension": "functional",
+      "label": "功能测试",
+      "required": true,
+      "priority": "P0",
+      "guide": "正常业务流程可完成，页面/接口给出预期反馈"
+    },
+    {
+      "dimension": "exception",
+      "label": "异常测试",
+      "required": true,
+      "priority": "P1",
+      "guide": "空值、非法输入、失败路径不应导致页面崩溃，并应保持系统可用"
+    },
+    {
+      "dimension": "boundary",
+      "label": "边界测试",
+      "required": true,
+      "priority": "P1",
+      "guide": "长度、数量、临界值输入应被正确处理"
+    },
+    {
+      "dimension": "permission",
+      "label": "权限测试",
+      "required": true,
+      "priority": "P1",
+      "guide": "角色访问、无权操作、对象越权（使用专用 A/B 测试账号与自有数据）"
+    },
+    {
+      "dimension": "security",
+      "label": "安全测试",
+      "required": true,
+      "priority": "P0",
+      "guide": "仅使用无害探测数据；登录、权限、上传、下载、输入、数据操作按页面能力触发"
+    },
+    {
+      "dimension": "business_logic",
+      "label": "业务逻辑测试",
+      "required": true,
+      "priority": "P1",
+      "guide": "状态流转、前置和后置条件、业务规则约束"
+    },
+    {
+      "dimension": "data_consistency",
+      "label": "数据一致性测试",
+      "required": true,
+      "priority": "P1",
+      "guide": "写操作使用 P-CYCLE（写入再读）、D-CYCLE（删除再读）等持久化验证"
+    },
+    {
+      "dimension": "compatibility",
+      "label": "兼容与交互测试",
+      "required": false,
+      "priority": "P2",
+      "guide": "多浏览器、多分辨率、交互一致性"
+    },
+    {
+      "dimension": "ux",
+      "label": "UX 与 DESIGN 测试",
+      "required": false,
+      "priority": "P2",
+      "guide": "关键控件可见性、文案清晰度、布局异常"
+    }
+  ],
+  "cycles": {
+    "P-CYCLE": "写入数据后重新进入页面读取，验证数据已持久化",
+    "R-CYCLE": "重置或刷新后重新读取，验证状态一致",
+    "D-CYCLE": "删除数据后重新读取，验证数据不再出现"
+  }
+}

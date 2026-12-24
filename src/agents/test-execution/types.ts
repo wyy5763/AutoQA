@@ -1,0 +1,98 @@
+import type { EgoRuntimeAdapter } from "../../ego/contracts.js";
+import type { FailureCategory } from "../../judgment/failure-classifier.js";
+import type { TestStatus } from "../../core/types.js";
+import type { Priority } from "../base/types.js";
+
+export interface ExecutionApproval {
+  caseId: string;
+  approvalId: string;
+  approvedBy?: string;
+}
+
+export interface ApprovalRecord {
+  caseId: string;
+  approvalId: string;
+  approvedBy?: string;
+  approvedAt?: string;
+}
+
+export interface ExecutionCaseResultRecord {
+  caseId: string;
+  title: string;
+  priority?: Priority;
+  risk: "safe" | "caution" | "destructive";
+  scenarioId?: string;
+  runId: string;
+  status: TestStatus;
+  environment: string;
+  startedAt?: string;
+  finishedAt?: string;
+  durationMs?: number;
+  evidenceCount: number;
+  assertionCount: number;
+  failedAssertionCount: number;
+  diagnosisCategory?: FailureCategory;
+  error?: string;
+  resultPath?: string;
+  evidenceIndexPath?: string;
+  eventsPath?: string;
+  evidencePaths?: string[];
+  blockedByApproval?: boolean;
+  blockedStage?: "risk" | "secrets" | "dsl";
+  reused?: boolean;
+  reusedFromRound?: number;
+}
+
+export interface ExecutionCounts {
+  total: number;
+  passed: number;
+  failed: number;
+  blocked: number;
+  skipped: number;
+  executed: number;
+  reused: number;
+}
+
+export interface ExecutionSummaryFile {
+  schemaVersion: 1;
+  projectId: string;
+  taskId: string;
+  round: number;
+  generatedAt: string;
+  environment: string;
+  baseUrl?: string;
+  counts: ExecutionCounts;
+  requiresApproval: string[];
+  results: ExecutionCaseResultRecord[];
+  warnings: string[];
+  unknowns: string[];
+  cancelled?: boolean;
+}
+
+export interface TestExecutionAgentInput {
+  /** test-cases.json produced by the Test Design Agent. */
+  casesFile: string;
+  environment?: string;
+  baseUrl?: string;
+  /** Injected Ego runtime; the agent never creates a browser process itself. */
+  runtime?: EgoRuntimeAdapter;
+  /** Evidence output directory (default <artifactsDir>/evidence). */
+  evidenceDir?: string;
+  /** FileResultStore base directory (default <artifactsDir>/runs). */
+  resultsDir?: string;
+  allowCaution?: boolean;
+  allowDestructive?: boolean;
+  approvals?: ExecutionApproval[];
+  env?: Record<string, string | undefined>;
+  ignoreHTTPSErrors?: boolean;
+  maskSelectors?: string[];
+  /** Previous round execution summary; results for unchanged cases are reused. */
+  previousExecutionFile?: string;
+  /** Test-environment only helpful flag: validate/preflight without browser actions. */
+  dryRun?: boolean;
+}
+
+export interface TestExecutionAgentOutput {
+  summaryFile: string;
+  summary: ExecutionSummaryFile;
+}

@@ -1,0 +1,13 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://autoqa.local/schemas/ai-report-narrative.schema.json",
+  "title": "AutoQA P7 AI Report Narrative",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["executiveSummary", "riskNotes", "warnings"],
+  "properties": {
+    "executiveSummary": { "type": "string", "minLength": 1 },
+    "riskNotes": { "type": "array", "items": { "type": "string" } },
+    "warnings": { "type": "array", "items": { "type": "string" } }
+  }
+}

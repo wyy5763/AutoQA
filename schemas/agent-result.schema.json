@@ -1,0 +1,49 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://autoqa.local/schemas/agent-result.schema.json",
+  "title": "AutoQA P7 Agent Result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "agentType",
+    "status",
+    "summary",
+    "outputRef",
+    "warnings",
+    "unknowns",
+    "nextAction",
+    "traceability"
+  ],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "agentType": {
+      "enum": [
+        "requirement_analysis",
+        "page_exploration",
+        "test_design",
+        "test_execution",
+        "quality_assessment",
+        "test_report"
+      ]
+    },
+    "status": {
+      "enum": ["completed", "failed", "blocked", "cancelled", "needs_input"]
+    },
+    "summary": { "type": "string" },
+    "outputRef": { "type": ["string", "null"] },
+    "outputRefs": { "type": "array", "items": { "type": "string" } },
+    "warnings": { "type": "array", "items": { "type": "string" } },
+    "unknowns": { "type": "array", "items": { "type": "string" } },
+    "nextAction": { "type": ["string", "null"] },
+    "traceability": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["artifact"]
+      }
+    },
+    "createdAt": { "type": "string" },
+    "metrics": { "type": "object", "additionalProperties": true }
+  }
+}

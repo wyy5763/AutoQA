@@ -1,0 +1,65 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://autoqa.local/schemas/agent-task.schema.json",
+  "title": "AutoQA P7 Agent Task",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "taskId",
+    "projectId",
+    "agentType",
+    "stage",
+    "inputRefs",
+    "outputRef",
+    "status",
+    "priority",
+    "createdAt",
+    "updatedAt"
+  ],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "taskId": { "type": "string", "minLength": 1 },
+    "projectId": { "type": "string", "minLength": 1 },
+    "agentType": {
+      "enum": [
+        "requirement_analysis",
+        "page_exploration",
+        "test_design",
+        "test_execution",
+        "quality_assessment",
+        "test_report"
+      ]
+    },
+    "stage": {
+      "enum": [
+        "REQUIREMENT_ANALYSIS",
+        "PAGE_EXPLORATION",
+        "TEST_DESIGN",
+        "DESIGN_GATE",
+        "TEST_EXECUTION",
+        "QUALITY_ASSESSMENT",
+        "RETEST_REQUIRED",
+        "TEST_REPORT",
+        "COMPLETED"
+      ]
+    },
+    "inputRefs": { "type": "array", "items": { "type": "string" } },
+    "outputRef": { "type": ["string", "null"] },
+    "status": {
+      "enum": [
+        "pending",
+        "running",
+        "completed",
+        "failed",
+        "blocked",
+        "cancelled",
+        "waiting_approval",
+        "needs_input"
+      ]
+    },
+    "priority": { "enum": ["P0", "P1", "P2", "P3"] },
+    "createdAt": { "type": "string" },
+    "updatedAt": { "type": "string" },
+    "agentRunId": { "type": "string" }
+  }
+}

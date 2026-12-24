@@ -1,0 +1,42 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://autoqa.local/schemas/ai-requirement-analysis.schema.json",
+  "title": "AutoQA P7 AI Requirement Analysis Suggestion",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["requirements", "unknowns", "warnings"],
+  "properties": {
+    "requirements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["requirementId", "name", "priority", "features"],
+        "properties": {
+          "requirementId": { "type": "string", "minLength": 1 },
+          "name": { "type": "string", "minLength": 1 },
+          "priority": { "enum": ["P0", "P1", "P2", "P3"] },
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true,
+              "required": ["featureId", "name", "description", "businessRules", "roles", "risk", "sourceRefs"],
+              "properties": {
+                "featureId": { "type": "string", "minLength": 1 },
+                "name": { "type": "string", "minLength": 1 },
+                "description": { "type": "string" },
+                "businessRules": { "type": "array" },
+                "roles": { "type": "array", "items": { "type": "string" } },
+                "risk": { "enum": ["low", "medium", "high"] },
+                "sourceRefs": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          }
+        }
+      }
+    },
+    "unknowns": { "type": "array", "items": { "type": "string" } },
+    "warnings": { "type": "array", "items": { "type": "string" } }
+  }
+}
