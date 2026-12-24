@@ -80,6 +80,8 @@ import type {
 } from "../coverage/index.js";
 import {
   PROJECT_MATRIX_FILE,
+  RunArchiveError,
+  TestMatrixProjectMismatchError,
   archiveRunToRound,
   askOverviewQuestion,
   computeTestMatrixStats,
@@ -96,9 +98,11 @@ import {
   resolveReportsRoot,
   roundLabelFromMeta,
   safeDirectorySegment,
-  saveTestMatrixFile
+  updateTestMatrixFile
 } from "../reporting/index.js";
 import type {
+  ArchivedRunArtifacts,
+  IngestRunsResult,
   InitReportRoundOptions,
   ProjectOverviewResult,
   RoundMeta,
@@ -114,6 +118,7 @@ Usage:
   autoqa run <case.json> [options]
   autoqa report <run-dir|result.json> [options]
   autoqa workspace init --project <name> --feature <feature> [options]
+  autoqa workspace repair-archive --round-dir <dir> --run-dir <dir> [options]
   autoqa overview --project <name> [options]
   autoqa explore <start-url> [options]
   autoqa coverage [options]
@@ -130,7 +135,7 @@ Commands:
   validate  Validate a test case JSON file against Test DSL v0.3
   run       Execute a JSON test case against the real Ego browser
   report    Render a self-contained HTML report from a persisted run
-  workspace Initialize a reports/{date}-{feature}-第{N}轮 delivery workspace with meta.json, 01~06 templates, 证据/ and 自动化脚本/
+  workspace Initialize a reports/{date}-{feature}-第{N}轮 delivery workspace with meta.json, 01~06 templates, 证据/ and 自动化脚本/; repair-archive retries archiving a persisted run into a round and updates the locked matrix
   overview  Merge test results into reports/{project}/test-matrix.json and render test-overview.html (+ round 测试总览.html snapshot)
   explore   Explore a real site into a persisted feature map
   coverage  Analyze requirement/page/case coverage gaps from a feature map
@@ -158,6 +163,7 @@ Run options:
   --approval-id <id>       Approval identifier recorded in the result audit trail
   --approved-by <name>     Optional approver recorded with the approval id
   --no-monitor             Disable CDP network/console event monitoring
+  --ignore-https-errors    Test environments only: ignore HTTPS certificate errors via CDP
   --json                   Print the full test result JSON
 
 Workspace options (\`autoqa workspace init\`):
@@ -172,6 +178,14 @@ Workspace options (\`autoqa workspace init\`):
   --commit <sha>           Optional commit recorded in meta.json
   --no-templates           Do not create the 01~06 markdown templates
   --json                   Print the workspace JSON
+
+Workspace options (\`autoqa workspace repair-archive\`):
+  --round-dir <dir>        Round workspace directory to archive into (required)
+  --run-dir <dir>          Persisted run directory containing result.json (required)
+  --reports-root <dir>     Reports workspace root (default parent directory of --round-dir)
+  --round-label <label>    Round label stored in matrix executions (default from round meta)
+  --requirement <id>       Default requirement id for matrix mapping when the run has no req tag
+  --json                   Print the repair summary JSON
 
 Overview options (\`autoqa overview\`):
   --project <name>         Project name; project directory is reports/{project}/
@@ -454,6 +468,7 @@ async function runCommand(args: string[]): Promise<void> {
       "approval-id": { type: "string" },
       "approved-by": { type: "string" },
       "no-monitor": { type: "boolean" },
+      "ignore-https-errors": { type: "boolean" },
       json: { type: "boolean" },
       help: { type: "boolean", short: "h" }
     }
@@ -562,6 +577,7 @@ async function runCommand(args: string[]): Promise<void> {
       options.maskSelectors = parsed.values["mask-selector"];
     }
     if (parsed.values["no-monitor"]) options.monitor = false;
+    if (parsed.values["ignore-https-errors"]) options.ignoreHTTPSErrors = true;
     const result = await runCase(testCase, options);
     const saved = await store.save(result, saveOptions);
     if (json) {
@@ -572,7 +588,8 @@ async function runCommand(args: string[]): Promise<void> {
       printSavedRun(saved);
       await finalizeRunDelivery({ ...deliveryBase, result, saved });
     }
-    process.exitCode = result.status === "passed" ? 0 : 1;
+    const deliveryFailed = process.exitCode === 1;
+    process.exitCode = result.status === "passed" && !deliveryFailed ? 0 : 1;
   } finally {
     await runtime.close();
   }
@@ -587,6 +604,18 @@ interface RunDeliveryInput {
   requirementId?: string;
   overviewFlag?: "yes" | "no";
   json: boolean;
+}
+
+function collectEvidencePaths(result: TestResult): string[] {
+  const paths: string[] = [];
+  for (const item of result.evidence ?? []) {
+    if (typeof item.path === "string" && item.path.trim().length > 0) paths.push(item.path);
+  }
+  return paths;
+}
+
+function archiveRetryCommand(roundDir: string, runDir: string): string {
+  return `autoqa workspace repair-archive --round-dir "${roundDir}" --run-dir "${runDir}"`;
 }
 
 async function finalizeRunDelivery(input: RunDeliveryInput): Promise<void> {
@@ -618,24 +647,92 @@ async function finalizeRunDelivery(input: RunDeliveryInput): Promise<void> {
   const env = meta !== null && meta.env !== "未登记" ? meta.env : result.environment;
   const projectDir = path.join(reportsRoot, safeDirectorySegment(project, "项目"));
   const matrixPath = path.join(projectDir, PROJECT_MATRIX_FILE);
-  const matrix = existsSync(matrixPath)
-    ? await loadTestMatrixFile(matrixPath, { project })
-    : createEmptyTestMatrix(project, env);
   const relRoundDir = toPosixRelative(process.cwd(), roundDir);
-  const ingest = await ingestRunsIntoMatrix(matrix, {
-    runsDir: saved.directory,
-    roundLabel,
-    roundDir: relRoundDir,
-    ...(feature !== undefined ? { feature } : {}),
-    ...(roundDate !== undefined ? { roundDate } : {}),
-    ...(input.requirementId !== undefined ? { requirementId: input.requirementId } : {})
-  });
-  const savedMatrixPath = await saveTestMatrixFile(matrixPath, ingest.matrix, new Date());
-  const archive = await archiveRunToRound(roundDir, saved.runId, [
-    saved.resultPath,
-    saved.evidenceIndexPath,
-    ...(saved.eventsPath !== undefined ? [saved.eventsPath] : [])
-  ]);
+  const retryCommand = archiveRetryCommand(roundDir, saved.directory);
+
+  // Consistency strategy: archive first, then update the matrix under a
+  // project-level file lock. If archiving fails the execution is NOT recorded
+  // (the matrix never claims a run whose evidence is missing); the error is
+  // traceable and `workspace repair-archive` can retry both steps safely.
+  let archive: ArchivedRunArtifacts;
+  try {
+    const sourceFiles = [
+      saved.resultPath,
+      saved.evidenceIndexPath,
+      ...(saved.eventsPath !== undefined ? [saved.eventsPath] : [])
+    ];
+    archive = await archiveRunToRound(roundDir, saved.runId, sourceFiles, {
+      sourceDirectory: saved.directory,
+      evidenceFiles: collectEvidencePaths(result),
+      retryHint: retryCommand
+    });
+  } catch (cause) {
+    const archiveError =
+      cause instanceof RunArchiveError
+        ? cause
+        : new RunArchiveError({
+            runId: saved.runId,
+            roundDir,
+            archiveDir: path.join(roundDir, "证据", safeDirectorySegment(saved.runId, "run")),
+            reason: cause instanceof Error ? cause.message : String(cause),
+            retryHint: retryCommand,
+            cause
+          });
+    console.error(`Archive error: ${archiveError.message}`);
+    console.error(`Archive run: ${saved.runId}`);
+    console.error(`Round directory: ${roundDir}`);
+    if (archiveError.missingFiles.length > 0) {
+      console.error(`Missing files: ${archiveError.missingFiles.join(", ")}`);
+    }
+    console.error(
+      `Test matrix: not updated (execution ${saved.runId} was not recorded because evidence archiving failed)`
+    );
+    console.error(`Retry: ${retryCommand}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  let ingest: IngestRunsResult | null = null;
+  const capturedIngest: IngestRunsResult[] = [];
+  let delivery: Awaited<ReturnType<typeof updateTestMatrixFile>>;
+  try {
+    delivery = await updateTestMatrixFile(
+      matrixPath,
+      async (current) => {
+        if (current !== null && current.project !== project) {
+          throw new TestMatrixProjectMismatchError(project, current.project);
+        }
+        const base = current ?? createEmptyTestMatrix(project, env);
+        const resultIngest = await ingestRunsIntoMatrix(base, {
+          runsDir: saved.directory,
+          resultFiles: [saved.resultPath],
+          roundLabel,
+          roundDir: relRoundDir,
+          ...(feature !== undefined ? { feature } : {}),
+          ...(roundDate !== undefined ? { roundDate } : {}),
+          ...(input.requirementId !== undefined ? { requirementId: input.requirementId } : {})
+        });
+        capturedIngest.push(resultIngest);
+        return { matrix: resultIngest.matrix, write: true };
+      },
+      { project, now: new Date() }
+    );
+  } catch (cause) {
+    console.error(
+      `Test matrix update error: ${cause instanceof Error ? cause.message : String(cause)}`
+    );
+    console.error(
+      `Archive is complete: ${archive.archiveDir} (${archive.files.length} file(s), manifest: ${archive.manifestPath})`
+    );
+    console.error(`Test matrix: not updated; execution ${saved.runId} is missing from ${matrixPath}`);
+    console.error(`Retry: ${retryCommand}`);
+    process.exitCode = 1;
+    return;
+  }
+  ingest = capturedIngest[0] ?? null;
+  if (ingest === null) {
+    throw new Error("Test matrix update did not run");
+  }
   let decision: "yes" | "no" = input.overviewFlag ?? "no";
   if (json) {
     if (input.overviewFlag === "yes") {
@@ -644,8 +741,9 @@ async function finalizeRunDelivery(input: RunDeliveryInput): Promise<void> {
     return;
   }
   console.log(`Round archive: ${archive.archiveDir} (${archive.files.length} file(s))`);
+  console.log(`Archive manifest: ${archive.manifestPath}`);
   console.log(
-    `Test matrix: ${savedMatrixPath} (+${ingest.addedExecutions} execution(s), +${ingest.addedCases} case(s))`
+    `Test matrix: ${delivery.matrixPath} (+${ingest.addedExecutions} execution(s), +${ingest.addedCases} case(s))`
   );
   for (const warning of ingest.warnings) console.log(`Warning: ${warning}`);
   if (input.overviewFlag === undefined) {
@@ -656,7 +754,7 @@ async function finalizeRunDelivery(input: RunDeliveryInput): Promise<void> {
     printOverviewResult(overview);
   } else {
     console.log(
-      `Test overview: not rendered (test-matrix.json updated incrementally: ${savedMatrixPath})`
+      `Test overview: not rendered (test-matrix.json updated incrementally: ${delivery.matrixPath})`
     );
     console.log(`  To generate: autoqa overview --project "${project}" --round "${roundDir}"`);
   }
@@ -818,8 +916,12 @@ async function workspaceCommand(args: string[]): Promise<void> {
     console.log(USAGE);
     return;
   }
+  if (subcommand === "repair-archive") {
+    await workspaceRepairArchiveCommand(rest);
+    return;
+  }
   if (subcommand !== "init") {
-    throw new Error(`Unknown workspace subcommand: ${subcommand} (supported: init)`);
+    throw new Error(`Unknown workspace subcommand: ${subcommand} (supported: init, repair-archive)`);
   }
   const parsed = parseArgs({
     args: rest,
@@ -890,6 +992,256 @@ async function workspaceCommand(args: string[]): Promise<void> {
   );
 }
 
+function plainRecord(value: unknown): Record<string, unknown> | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
+}
+
+async function isFile(target: string): Promise<boolean> {
+  try {
+    return (await stat(target)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+async function isDirectory(target: string): Promise<boolean> {
+  try {
+    return (await stat(target)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+async function workspaceRepairArchiveCommand(args: string[]): Promise<void> {
+  const parsed = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      "round-dir": { type: "string" },
+      "run-dir": { type: "string" },
+      "reports-root": { type: "string" },
+      "round-label": { type: "string" },
+      requirement: { type: "string" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" }
+    }
+  });
+  if (parsed.values.help) {
+    console.log(USAGE);
+    return;
+  }
+  if (parsed.positionals.length > 0) {
+    throw new Error(`Unexpected argument: ${parsed.positionals[0]}`);
+  }
+  if (parsed.values["round-dir"] === undefined) {
+    throw new Error("workspace repair-archive requires --round-dir <dir>");
+  }
+  if (parsed.values["run-dir"] === undefined) {
+    throw new Error("workspace repair-archive requires --run-dir <dir>");
+  }
+  const json = parsed.values.json === true;
+  const roundDir = path.resolve(process.cwd(), parsed.values["round-dir"]);
+  const runDir = path.resolve(process.cwd(), parsed.values["run-dir"]);
+  if (!(await isDirectory(roundDir))) {
+    throw new Error(`Round directory not found: ${roundDir}`);
+  }
+  if (!(await isDirectory(runDir))) {
+    throw new Error(`Run directory not found: ${runDir}`);
+  }
+  const resultPath = path.join(runDir, "result.json");
+  if (!(await isFile(resultPath))) {
+    throw new Error(`Run result.json not found: ${resultPath}`);
+  }
+  const raw: unknown = JSON.parse(await readFile(resultPath, "utf8"));
+  const wrapper = plainRecord(raw);
+  const resultRecord = plainRecord(wrapper?.result) ?? wrapper;
+  if (resultRecord === null) {
+    throw new Error(`Invalid run result JSON: ${resultPath}`);
+  }
+  const runId =
+    typeof wrapper?.runId === "string" && wrapper.runId.trim().length > 0
+      ? wrapper.runId.trim()
+      : typeof resultRecord.runId === "string" && resultRecord.runId.trim().length > 0
+        ? resultRecord.runId.trim()
+        : path.basename(runDir);
+
+  let meta: RoundMeta | null = null;
+  try {
+    meta = await loadRoundMeta(roundDir);
+  } catch {
+    meta = null;
+  }
+  const parsedDir = parseRoundDirectoryName(path.basename(roundDir));
+  const project =
+    meta?.project ??
+    (typeof resultRecord.project === "string" ? resultRecord.project.trim() : "");
+  if (project.length === 0) {
+    throw new Error(
+      "Unable to determine the project for archive repair: round meta.json is missing and the run result has no project"
+    );
+  }
+  const roundLabel =
+    parsed.values["round-label"] ??
+    (meta !== null
+      ? roundLabelFromMeta(meta)
+      : parsedDir !== null
+        ? `第${parsedDir.round}轮`
+        : "第1轮");
+  const feature = meta?.feature ?? parsedDir?.feature;
+  const roundDate = meta?.date ?? parsedDir?.date;
+  const env =
+    meta !== null && meta.env !== "未登记"
+      ? meta.env
+      : typeof resultRecord.environment === "string"
+        ? resultRecord.environment
+        : "";
+  const reportsRoot =
+    parsed.values["reports-root"] !== undefined
+      ? resolveReportsRoot(path.resolve(process.cwd(), parsed.values["reports-root"]))
+      : path.dirname(roundDir);
+  const projectDir = path.join(reportsRoot, safeDirectorySegment(project, "项目"));
+  const matrixPath = path.join(projectDir, PROJECT_MATRIX_FILE);
+  const retryCommand = archiveRetryCommand(roundDir, runDir);
+
+  const evidenceFiles: string[] = [];
+  if (Array.isArray(resultRecord.evidence)) {
+    for (const item of resultRecord.evidence) {
+      const record = plainRecord(item);
+      if (record !== null && typeof record.path === "string" && record.path.trim().length > 0) {
+        evidenceFiles.push(record.path);
+      }
+    }
+  }
+  const sourceFiles = [resultPath];
+  const evidenceIndexPath = path.join(runDir, "evidence-index.json");
+  if (await isFile(evidenceIndexPath)) sourceFiles.push(evidenceIndexPath);
+  const eventsPath = path.join(runDir, "events.json");
+  if (await isFile(eventsPath)) sourceFiles.push(eventsPath);
+
+  let archive: ArchivedRunArtifacts;
+  try {
+    archive = await archiveRunToRound(roundDir, runId, sourceFiles, {
+      sourceDirectory: runDir,
+      evidenceFiles,
+      retryHint: retryCommand
+    });
+  } catch (cause) {
+    const error =
+      cause instanceof RunArchiveError
+        ? cause
+        : new RunArchiveError({
+            runId,
+            roundDir,
+            archiveDir: path.join(roundDir, "证据", safeDirectorySegment(runId, "run")),
+            reason: cause instanceof Error ? cause.message : String(cause),
+            retryHint: retryCommand,
+            cause
+          });
+    process.exitCode = 1;
+    if (json) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: false,
+            runId,
+            roundDir,
+            runDir,
+            archiveDir: error.archiveDir,
+            reason: error.reason,
+            error: error.message,
+            missingFiles: error.missingFiles,
+            retryHint: error.retryHint ?? retryCommand
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+    throw error;
+  }
+
+  const capturedIngest: IngestRunsResult[] = [];
+  let delivery: Awaited<ReturnType<typeof updateTestMatrixFile>>;
+  try {
+    delivery = await updateTestMatrixFile(
+      matrixPath,
+      async (current) => {
+        if (current !== null && current.project !== project) {
+          throw new TestMatrixProjectMismatchError(project, current.project);
+        }
+        const base = current ?? createEmptyTestMatrix(project, env);
+        const ingest = await ingestRunsIntoMatrix(base, {
+          runsDir: runDir,
+          resultFiles: [resultPath],
+          roundLabel,
+          roundDir: toPosixRelative(process.cwd(), roundDir),
+          ...(feature !== undefined ? { feature } : {}),
+          ...(roundDate !== undefined ? { roundDate } : {}),
+          ...(parsed.values.requirement !== undefined
+            ? { requirementId: parsed.values.requirement }
+            : {})
+        });
+        capturedIngest.push(ingest);
+        return { matrix: ingest.matrix, write: true };
+      },
+      { project, now: new Date() }
+    );
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    process.exitCode = 1;
+    if (json) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: false,
+            runId,
+            roundDir,
+            runDir,
+            archiveDir: archive.archiveDir,
+            manifestPath: archive.manifestPath,
+            error: `Run archive succeeded but test matrix update failed: ${message}`,
+            retryHint: retryCommand
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+    throw new Error(
+      `Run archive succeeded (${archive.archiveDir}) but test matrix update failed: ${message}. Retry: ${retryCommand}`
+    );
+  }
+  const ingest = capturedIngest[0];
+  if (ingest === undefined) throw new Error("Test matrix update did not run");
+  const summary = {
+    ok: true,
+    runId,
+    roundDir,
+    runDir,
+    archiveDir: archive.archiveDir,
+    manifestPath: archive.manifestPath,
+    archivedFiles: archive.files,
+    matrixPath: delivery.matrixPath,
+    matrixWritten: delivery.written,
+    addedCases: ingest.addedCases,
+    addedExecutions: ingest.addedExecutions,
+    warnings: ingest.warnings
+  };
+  if (json) {
+    console.log(JSON.stringify(summary, null, 2));
+    return;
+  }
+  console.log(`Archive repaired: ${archive.archiveDir} (${archive.files.length} file(s))`);
+  console.log(`Archive manifest: ${archive.manifestPath}`);
+  console.log(
+    `Test matrix: ${delivery.matrixPath} (+${ingest.addedExecutions} execution(s), +${ingest.addedCases} case(s))`
+  );
+  for (const warning of ingest.warnings) console.log(`Warning: ${warning}`);
+}
+
 async function overviewCommand(args: string[]): Promise<void> {
   const parsed = parseArgs({
     args,
@@ -952,23 +1304,17 @@ async function overviewCommand(args: string[]): Promise<void> {
       `Test matrix not found: ${matrixPath}. Provide --matrix <file>, --cases <path> or --runs-dir <dir> to build it.`
     );
   }
-
-  let matrix: TestMatrix = matrixExists
-    ? await loadTestMatrixFile(matrixPath, { project })
-    : createEmptyTestMatrix(project, parsed.values.env ?? "", now);
-  if (matrix.project !== project) {
-    if (parsed.values.project === undefined && parsed.values.out !== undefined) {
-      project = matrix.project;
-    } else {
-      throw new Error(
-        `Test matrix project mismatch: ${matrixPath} belongs to "${matrix.project}", expected "${project}"`
-      );
+  if (matrixExists) {
+    const existingMatrix = await loadTestMatrixFile(matrixPath);
+    if (existingMatrix.project !== project) {
+      if (parsed.values.project === undefined && parsed.values.out !== undefined) {
+        project = existingMatrix.project;
+      } else {
+        throw new Error(
+          `Test matrix project mismatch: ${matrixPath} belongs to "${existingMatrix.project}", expected "${project}"`
+        );
+      }
     }
-  }
-  let matrixDirty = !matrixExists;
-  if (parsed.values.env !== undefined && matrix.env !== parsed.values.env) {
-    matrix.env = parsed.values.env;
-    matrixDirty = true;
   }
 
   let roundDir: string | undefined;
@@ -1008,83 +1354,108 @@ async function overviewCommand(args: string[]): Promise<void> {
   let addedCases = 0;
   let addedExecutions = 0;
 
-  for (const file of matrixFiles) {
-    const resolved = path.resolve(process.cwd(), file);
-    const incoming = await loadTestMatrixFile(resolved, { project });
-    const beforeCases = matrix.cases.length;
-    const beforeExecutions = matrixTotalExecutions(matrix);
-    matrix = mergeTestMatrices(matrix, incoming, { now });
-    const deltaCases = matrix.cases.length - beforeCases;
-    const deltaExecutions = matrixTotalExecutions(matrix) - beforeExecutions;
-    addedCases += deltaCases;
-    addedExecutions += deltaExecutions;
-    matrixDirty = true;
-    sources.push({
-      kind: "matrix",
-      source: resolved,
-      addedCases: deltaCases,
-      addedExecutions: deltaExecutions,
-      warnings: []
-    });
-  }
+  // Read-modify-write happens inside a project-level file lock and the JSON is
+  // published atomically, so concurrent overview/run deliveries never lose
+  // each other's records.
+  const capturedMatrix: TestMatrix[] = [];
+  const update = await updateTestMatrixFile(
+    matrixPath,
+    async (current) => {
+      let matrix: TestMatrix =
+        current ?? createEmptyTestMatrix(project, parsed.values.env ?? "", now);
+      if (matrix.project !== project) {
+        throw new Error(
+          `Test matrix project mismatch: ${matrixPath} belongs to "${matrix.project}", expected "${project}"`
+        );
+      }
+      let matrixDirty = current === null;
+      if (parsed.values.env !== undefined && matrix.env !== parsed.values.env) {
+        matrix.env = parsed.values.env;
+        matrixDirty = true;
+      }
 
-  for (const casePath of casePaths) {
-    const resolved = path.resolve(process.cwd(), casePath);
-    const ingest = await ingestCasesIntoMatrix(matrix, {
-      casePaths: [resolved],
-      roundLabel,
-      now,
-      ...(parsed.values.requirement !== undefined
-        ? { requirementId: parsed.values.requirement }
-        : {})
-    });
-    matrix = ingest.matrix;
-    addedCases += ingest.addedCases;
-    addedExecutions += ingest.addedExecutions;
-    warnings.push(...ingest.warnings);
-    matrixDirty = true;
-    sources.push({
-      kind: "cases",
-      source: resolved,
-      addedCases: ingest.addedCases,
-      addedExecutions: ingest.addedExecutions,
-      warnings: ingest.warnings
-    });
-  }
+      for (const file of matrixFiles) {
+        const resolved = path.resolve(process.cwd(), file);
+        const incoming = await loadTestMatrixFile(resolved, { project });
+        const beforeCases = matrix.cases.length;
+        const beforeExecutions = matrixTotalExecutions(matrix);
+        matrix = mergeTestMatrices(matrix, incoming, { now });
+        const deltaCases = matrix.cases.length - beforeCases;
+        const deltaExecutions = matrixTotalExecutions(matrix) - beforeExecutions;
+        addedCases += deltaCases;
+        addedExecutions += deltaExecutions;
+        matrixDirty = true;
+        sources.push({
+          kind: "matrix",
+          source: resolved,
+          addedCases: deltaCases,
+          addedExecutions: deltaExecutions,
+          warnings: []
+        });
+      }
 
-  for (const runsDir of runsDirs) {
-    const resolved = path.resolve(process.cwd(), runsDir);
-    const ingest = await ingestRunsIntoMatrix(matrix, {
-      runsDir: resolved,
-      roundLabel,
-      now,
-      ...(roundFeature !== undefined ? { feature: roundFeature } : {}),
-      ...(roundDir !== undefined
-        ? { roundDir: toPosixRelative(process.cwd(), roundDir) }
-        : {}),
-      ...(roundDate !== undefined ? { roundDate } : {}),
-      ...(parsed.values.requirement !== undefined
-        ? { requirementId: parsed.values.requirement }
-        : {})
-    });
-    matrix = ingest.matrix;
-    addedCases += ingest.addedCases;
-    addedExecutions += ingest.addedExecutions;
-    warnings.push(...ingest.warnings);
-    matrixDirty = true;
-    sources.push({
-      kind: "runs",
-      source: resolved,
-      addedCases: ingest.addedCases,
-      addedExecutions: ingest.addedExecutions,
-      warnings: ingest.warnings
-    });
-  }
+      for (const casePath of casePaths) {
+        const resolved = path.resolve(process.cwd(), casePath);
+        const ingest = await ingestCasesIntoMatrix(matrix, {
+          casePaths: [resolved],
+          roundLabel,
+          now,
+          ...(parsed.values.requirement !== undefined
+            ? { requirementId: parsed.values.requirement }
+            : {})
+        });
+        matrix = ingest.matrix;
+        addedCases += ingest.addedCases;
+        addedExecutions += ingest.addedExecutions;
+        warnings.push(...ingest.warnings);
+        matrixDirty = true;
+        sources.push({
+          kind: "cases",
+          source: resolved,
+          addedCases: ingest.addedCases,
+          addedExecutions: ingest.addedExecutions,
+          warnings: ingest.warnings
+        });
+      }
 
-  const matrixWritten = matrixDirty || !matrixExists;
-  if (matrixWritten) {
-    await saveTestMatrixFile(matrixPath, matrix, now);
-  }
+      for (const runsDir of runsDirs) {
+        const resolved = path.resolve(process.cwd(), runsDir);
+        const ingest = await ingestRunsIntoMatrix(matrix, {
+          runsDir: resolved,
+          project,
+          roundLabel,
+          now,
+          ...(roundFeature !== undefined ? { feature: roundFeature } : {}),
+          ...(roundDir !== undefined
+            ? { roundDir: toPosixRelative(process.cwd(), roundDir) }
+            : {}),
+          ...(roundDate !== undefined ? { roundDate } : {}),
+          ...(parsed.values.requirement !== undefined
+            ? { requirementId: parsed.values.requirement }
+            : {})
+        });
+        matrix = ingest.matrix;
+        addedCases += ingest.addedCases;
+        addedExecutions += ingest.addedExecutions;
+        warnings.push(...ingest.warnings);
+        matrixDirty = true;
+        sources.push({
+          kind: "runs",
+          source: resolved,
+          addedCases: ingest.addedCases,
+          addedExecutions: ingest.addedExecutions,
+          warnings: ingest.warnings
+        });
+      }
+
+      capturedMatrix.push(matrix);
+      return { matrix, write: matrixDirty };
+    },
+    { project, now }
+  );
+  const matrix = capturedMatrix[0];
+  if (matrix === undefined) throw new Error("Test matrix update did not run");
+  const matrixWritten = update.written;
   const stats = computeTestMatrixStats(matrix);
 
   let rendered = false;

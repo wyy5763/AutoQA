@@ -1,9 +1,17 @@
 export { renderHtmlReport } from "./html-report.js";
 export type { HtmlReportOptions } from "./html-report.js";
 export {
+  FileLockTimeoutError,
+  isProcessAlive,
+  withFileLock,
+  writeFileAtomic
+} from "./matrix-lock.js";
+export type { FileLockOptions, LockOwner } from "./matrix-lock.js";
+export {
   DEFAULT_AUTHOR,
   DEFAULT_REPORTS_ROOT,
   DEFAULT_ROUND_ORIGIN,
+  ARCHIVE_MANIFEST_FILE,
   PROJECT_MATRIX_FILE,
   PROJECT_OVERVIEW_FILE,
   ROUND_EVIDENCE_DIR,
@@ -13,6 +21,7 @@ export {
   ROUND_OVERVIEW_SNAPSHOT,
   ROUND_SCRIPTS_DIR,
   ReportRoundExistsError,
+  RunArchiveError,
   archiveRunToRound,
   buildRoundDirectoryName,
   formatLocalDate,
@@ -31,12 +40,16 @@ export {
   writeRoundMeta
 } from "./workspace.js";
 export type {
+  ArchiveManifest,
+  ArchiveManifestFile,
+  ArchiveRunOptions,
   ArchivedRunArtifacts,
   InitReportRoundOptions,
   ParsedRoundDirName,
   ReportRoundWorkspace,
   RoundDirectoryInfo,
-  RoundMeta
+  RoundMeta,
+  RunArchiveErrorDetails
 } from "./workspace.js";
 export {
   BUG_STATUS_LABELS,
@@ -57,7 +70,8 @@ export {
   normalizeBugStatus,
   normalizeMatrixResult,
   normalizeTestMatrix,
-  saveTestMatrixFile
+  saveTestMatrixFile,
+  updateTestMatrixFile
 } from "./test-matrix.js";
 export type {
   IngestCasesOptions,
@@ -75,7 +89,11 @@ export type {
   MatrixRound,
   NormalizeTestMatrixOptions,
   TestMatrix,
-  TestMatrixStats
+  TestMatrixStats,
+  TestMatrixUpdateOutcome,
+  TestMatrixUpdater,
+  UpdateTestMatrixOptions,
+  UpdateTestMatrixResult
 } from "./test-matrix.js";
 export { DEFAULT_ZENTAO_BASE_URL, renderTestOverviewHtml } from "./test-overview.js";
 export type { TestOverviewRenderOptions } from "./test-overview.js";

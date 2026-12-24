@@ -50,6 +50,8 @@ export interface RunnerOptions {
   hardCancelGraceMs?: number;
   /** Enables CDP network/console monitoring when supported. Default true. */
   monitor?: boolean;
+  /** Test-environment only: ignore HTTPS certificate errors via CDP. Default false. */
+  ignoreHTTPSErrors?: boolean;
   now?: () => Date;
   onEvent?: (event: { type: string; caseId: string; detail?: unknown }) => void;
 }
@@ -165,6 +167,12 @@ interface StepContext {
   baseUrl: string | undefined;
   signal: AbortSignal | undefined;
   inspector: InspectorSession | undefined;
+  ignoreHTTPSErrors: boolean;
+}
+
+async function applyCertificatePolicy(ctx: StepContext, page: EgoPageAdapter): Promise<void> {
+  if (!ctx.ignoreHTTPSErrors || typeof page.cdp !== "function") return;
+  await page.cdp("Security.setIgnoreCertificateErrors", { ignore: true });
 }
 
 class CancelledError extends Error {
@@ -250,6 +258,9 @@ export async function runCase(input: TestCase, options: RunnerOptions): Promise<
     throwIfAborted(options.signal);
     task = await options.runtime.createTaskSpace(`autoqa-${testCase.id}`);
     const initialPage = task.page("p1");
+    if (options.ignoreHTTPSErrors === true && typeof initialPage.cdp === "function") {
+      await initialPage.cdp("Security.setIgnoreCertificateErrors", { ignore: true });
+    }
     await inspector.attachPage(initialPage, "p1");
     context = {
       task,
@@ -260,7 +271,8 @@ export async function runCase(input: TestCase, options: RunnerOptions): Promise<
       hardCancelGraceMs,
       baseUrl: options.baseUrl,
       signal: options.signal,
-      inspector
+      inspector,
+      ignoreHTTPSErrors: options.ignoreHTTPSErrors === true
     };
 
     for (const step of resolvedCase.steps) {
@@ -564,6 +576,7 @@ async function executeStep(ctx: StepContext, step: TestStep): Promise<void> {
     case "newPage": {
       if (!ctx.task.newPage) throw new Error(`Step ${step.id}: adapter does not support newPage`);
       const next = await ctx.task.newPage();
+      await applyCertificatePolicy(ctx, next);
       const previousCount = ctx.openedPages.length;
       if (!ctx.openedPages.includes(next)) ctx.openedPages.push(next);
       ctx.page = next;
@@ -577,6 +590,7 @@ async function executeStep(ctx: StepContext, step: TestStep): Promise<void> {
       const label = String(step.value ?? "");
       if (!label) throw new Error(`Step ${step.id}: switchPage requires a page label`);
       const next = ctx.task.page(label);
+      await applyCertificatePolicy(ctx, next);
       if (!ctx.openedPages.includes(next)) ctx.openedPages.push(next);
       ctx.page = next;
       ctx.pageLabel = label;

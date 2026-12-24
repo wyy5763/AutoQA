@@ -589,6 +589,22 @@ export class EgoLivePage implements EgoPageAdapter {
     );
   }
 
+  async cdp(
+    method: string,
+    params: Record<string, unknown> = {},
+    options?: { timeout?: number }
+  ): Promise<Record<string, unknown> | undefined> {
+    this.assertOpen();
+    const payload = this.params({ method, params });
+    if (options !== undefined) payload.options = options;
+    const result = await this.runtime.request<Record<string, unknown> | null>(
+      "page.cdp",
+      payload,
+      (options?.timeout ?? 15_000) + 5_000
+    );
+    return result ?? undefined;
+  }
+
   async count(target: string): Promise<number> {
     this.assertOpen();
     const selector = parseCountTarget(normalizeTarget(target));

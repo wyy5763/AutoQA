@@ -50,6 +50,12 @@ export interface EgoPageAdapter {
     script: string | ((...args: any[]) => T),
     arg?: unknown
   ): Promise<T>;
+  /** Runs a raw CDP command bound to this page (e.g. Security.setIgnoreCertificateErrors). */
+  cdp?(
+    method: string,
+    params?: Record<string, unknown>,
+    options?: { timeout?: number }
+  ): Promise<Record<string, unknown> | undefined>;
   currentUrl(): Promise<string>;
   screenshot(path: string): Promise<void>;
   close?(): Promise<void>;

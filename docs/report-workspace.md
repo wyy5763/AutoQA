@@ -10,6 +10,16 @@ AutoQA now keeps test deliverables in the same `reports/` workspace layout as te
 
 No browser runtime is required for workspace initialization, matrix merging or HTML rendering.
 
+`reports/` and `artifacts/` are local-only (git-ignored): do not commit real test environment addresses, credentials, generated reports, screenshots, run results or other execution artifacts to GitHub. This documentation uses placeholder addresses only.
+
+## Reliability guarantees (P5.3.3)
+
+- **Cross-project isolation**: `overview --runs-dir` only ingests runs whose recorded `project` equals the target project. Runs from other projects (or runs with no project) are skipped and reported with an explicit warning such as `Skipped 1 run(s) from other project(s) while building "项目A" matrix: run-b1 (项目B)`; they never enter the target `test-matrix.json`.
+- **`runId` dedupe**: every AutoQA execution carries its persisted `runId`. Re-importing the same run is idempotent; two real runs with different `runId`s remain separate executions even when round/date/time/result are identical (same-minute repeated runs). Multiple runs of the same case in one `--runs-dir` ingest are aggregated into one case entry. Legacy tester-bak executions without `runId` keep the previous round/date/time/result compatibility merging.
+- **Concurrent matrix writes**: updates go through `updateTestMatrixFile()` which holds an exclusive `<project>/test-matrix.json.lock` (owner JSON with pid/token/createdAt) while reading, merging and publishing via temp file + `fsync` + `rename`. Lock waiters retry until `timeoutMs` (default 15s) and raise `FileLockTimeoutError`; locks left by dead processes are recovered automatically, malformed ownerless locks after `staleMs` (default 30s), and release only removes a lock owned by the same token. Concurrent `run --round-dir` / `overview` / `repair-archive` processes never overwrite each other's records.
+- **Exclusive round directory creation**: `workspace init` / `initReportRound()` creates the round folder with non-recursive `mkdir()`. Concurrent initializers for the same round have exactly one winner (exit 0); every loser fails with `ReportRoundExistsError` (`Round directory already exists`) and never touches the winner's `meta.json` or templates.
+- **Archive consistency**: delivery archives first and updates the matrix second. If archiving fails, the run exits non-zero with a traceable `RunArchiveError` (runId, roundDir, archiveDir, reason, missing files, retry hint), the matrix is **not** updated (no execution is recorded without its evidence), and `autoqa workspace repair-archive` retries the whole operation idempotently. If the archive succeeds but the matrix update fails, the error reports the completed archive location and the same retry command.
+
 ## Directory layout
 
 ```text
@@ -26,12 +36,14 @@ reports/
     05-测试交付报告.md
     06-会话工作记忆.md
     meta.json                        # round index used by downstream viewers
-    证据/                            # screenshots/snapshots + archived run artifacts (<runId>/result.json ...)
+    证据/                            # screenshots/snapshots + archived run artifacts (<runId>/result.json, archive-manifest.json ...)
     自动化脚本/                      # automation scripts/records for this round
     测试总览.html                    # round delivery snapshot (only written when overview is generated)
 ```
 
-Round directory naming follows tester-bak exactly: `{date}-{feature}-第{round}轮`. When `--round` is omitted, AutoQA scans existing round folders for the same feature (across dates) and picks `max(N) + 1`; an existing round folder is **never overwritten** (`ReportRoundExistsError`).
+Round directory naming follows tester-bak exactly: `{date}-{feature}-第{round}轮`. When `--round` is omitted, AutoQA scans existing round folders for the same feature (across dates) and picks `max(N) + 1`; an existing round folder is **never overwritten** (`ReportRoundExistsError`). Creation is exclusive (`mkdir` without recursive): concurrent initializations of the same round have one winner and losers exit with `Round directory already exists` without modifying `meta.json` or templates.
+
+Each `<roundDir>/证据/<runId>/` archive contains the copied `result.json`, `evidence-index.json`, optional `events.json`, referenced evidence files and `archive-manifest.json` (`schemaVersion: 1`, `runId`, `archivedAt`, `roundDir`, `sourceDirectory`, `files: [{ name, bytes, sha256 }]`). Archive copies use temp file + rename, and all source/evidence files must exist; otherwise `RunArchiveError` lists the missing files.
 
 `meta.json` fields (defaults applied when omitted):
 
@@ -109,11 +121,35 @@ Adds the following options to `run`:
 
 Matrix project/feature/round metadata comes from the round `meta.json` (falling back to the result project and folder name when `meta.json` is missing). Execution fields use the persisted run's `startedAt` in local time, minute precision (`date: "YYYY-MM-DD"`, `time: "HH:MM"`, `lastExecuted: "YYYY-MM-DD HH:MM"`). Invalid timestamps never get a fabricated time: the run is recorded with the round date only (`--round-label`/meta date) or skipped with a warning.
 
+Delivery order and failure handling:
+
+1. Archive `result.json`/`evidence-index.json`/`events.json` + referenced evidence into `<roundDir>/证据/<runId>/` and write `archive-manifest.json` (all source files, including evidence paths, must exist).
+2. Only after the archive succeeds, update `reports/{project}/test-matrix.json` inside `updateTestMatrixFile()` (project lock `test-matrix.json.lock` + atomic JSON publish), ingesting only this run via explicit `resultFiles`.
+3. If archiving fails, stderr reports `Archive error: Run archive failed ...` with run id, round directory, archive target, reason, missing files and `Retry: autoqa workspace repair-archive --round-dir "..." --run-dir "..."`; the matrix is **not** created/updated, the command exits with code 1, and the persisted run remains available for repair. In `--json` mode stdout stays pure result JSON while the error goes to stderr.
+4. If the archive succeeded but the matrix update fails, the error reports the completed archive directory/manifest and the same retry command.
+
 Prompt rules:
 
 - Interactive terminal and no `--overview`: prints `是否生成测试总览？(y/N)` and waits; `y/yes/是/1/true` generates, anything else means no.
 - Non-interactive terminal (CI/pipe) and no `--overview`: prints the question plus the default-safe explanation and treats it as **no** — `test-matrix.json` is still updated.
 - `--json`: stdout stays pure JSON; delivery still archives and updates the matrix; rendering happens only with `--overview yes`.
+
+### `autoqa workspace repair-archive`
+
+```bash
+npm run cli -- workspace repair-archive --round-dir <dir> --run-dir <dir> [options]
+```
+
+Retries delivery for one persisted run after an archive or matrix failure. It re-validates the round/run directories and `result.json`, archives all run artifacts + referenced evidence into the round, then updates the project matrix under the file lock using only that run (`resultFiles`). Running it again after success is idempotent (nothing is duplicated, manifest is refreshed).
+
+| Option | Description |
+| --- | --- |
+| `--round-dir <dir>` | Round workspace directory to archive into (required) |
+| `--run-dir <dir>` | Persisted run directory containing `result.json` (required) |
+| `--reports-root <dir>` | Reports root (default: parent directory of `--round-dir`) |
+| `--round-label <label>` | Matrix round label (default from round `meta.json` / folder name) |
+| `--requirement <id>` | Default requirement id when the run has no `req:` tag |
+| `--json` | Print a repair summary JSON (`ok`, `runId`, `archiveDir`, `manifestPath`, `archivedFiles`, `matrixPath`, `addedCases`, `addedExecutions`, `warnings`; on failure `ok: false`, `error`, `missingFiles`, `retryHint`) and exit 1 |
 
 ### `autoqa overview`
 
@@ -140,15 +176,15 @@ npm run cli -- overview --project <项目> [options]
 
 Behaviour:
 
-1. Load existing `reports/{project}/test-matrix.json` or create an empty matrix (when sources are supplied).
-2. Merge sources in order (`--matrix`, `--cases`, `--runs-dir`):
-   - `--matrix`: requirements/cases/bugs/rounds are merged by id; executions are de-duplicated so re-importing the same file is idempotent. Incoming confirmed `time` enriches an existing untimed execution instead of creating a duplicate.
+1. Load existing `reports/{project}/test-matrix.json` or create an empty matrix (when sources are supplied). If an existing matrix exists, its `project` must match the target project (or, with `--out` and no `--project`, it supplies the project name).
+2. Acquire the project matrix lock (`<matrixPath>.lock`) and merge sources in order on the freshest on-disk matrix (`--matrix`, `--cases`, `--runs-dir`), then publish the JSON atomically:
+   - `--matrix`: requirements/cases/bugs/rounds are merged by id; executions are de-duplicated so re-importing the same file is idempotent. Incoming confirmed `time` enriches an existing untimed execution instead of creating a duplicate. Merging a matrix whose `project` differs from the target project fails with `Test matrix project mismatch`.
    - `--cases`: every case file is added even when it has no execution records, so unexecuted cases are always listed.
-   - `--runs-dir`: maps `passed/failed/skipped/blocked` to `PASS/FAIL/SKIP/BLOCKED`; round/date/time come from `startedAt` (or `finishedAt`); case `tags` of `req:R-1` / `requirement=R-1` provide the requirement link.
-3. **Always save `test-matrix.json`** (silent data-layer maintenance), even with `--ask` (no) or `--no-render`.
+   - `--runs-dir`: maps `passed/failed/skipped/blocked` to `PASS/FAIL/SKIP/BLOCKED`; round/date/time come from `startedAt` (or `finishedAt`); case `tags` of `req:R-1` / `requirement=R-1` provide the requirement link. **Only runs whose `project` equals the target project are ingested**; runs from other projects (or with missing project) are skipped and reported via an explicit `Skipped N run(s) from other project(s) while building "<project>" matrix: ...` warning.
+3. **Always save `test-matrix.json`** (silent data-layer maintenance), even with `--ask` (no) or `--no-render`; the write is atomic and serialized with concurrent `run --round-dir` deliveries, whose records are never lost.
 4. Render `reports/{project}/test-overview.html` unless `--no-render` or `--ask` answered no. With `--round <dir>`, copy the same HTML to `<roundDir>/测试总览.html`; a missing round directory produces a warning and exit code 0.
 
-If neither an existing matrix nor any source is provided, `overview` fails with `Test matrix not found` (same as tester-bak refusing to render without a JSON file). Merging a matrix whose `project` differs from the target project fails with `Test matrix project mismatch`.
+If neither an existing matrix nor any source is provided, `overview` fails with `Test matrix not found` (same as tester-bak refusing to render without a JSON file).
 
 ## `test-matrix.json` schema (project SSOT)
 
@@ -169,7 +205,7 @@ If neither an existing matrix nor any source is provided, `overview` fails with 
       "priority": "P0",
       "req": "R-1",
       "executions": [
-        { "round": "第1轮", "date": "2026-12-23", "time": "09:30", "result": "PASS", "note": "..." }
+        { "round": "第1轮", "date": "2026-12-23", "time": "09:30", "result": "PASS", "note": "...", "runId": "20261223-093000-TC-1-a1b2c3" }
       ],
       "lastExecuted": "2026-12-23 09:30",
       "lastResult": "PASS"
@@ -200,6 +236,7 @@ If neither an existing matrix nor any source is provided, `overview` fails with 
 - Result enum: `PASS` / `FAIL` / `WARN` / `SKIP` / `PARTIAL` / `BLOCKED` / `PENDING` / `NOT_EXECUTED` / `UNKNOWN`.
 - Bug status enum (labels): `OPEN_CANDIDATE` (待评审·未提交) / `SUBMITTED` (已提交禅道) / `FIXED_VERIFIED` (已解决·复测通过) / `NOT_FIXED` (未修复) / `CLOSED_NOT_BUG` (非缺陷关闭) / `WONT_FIX` (不修复).
 - Execution time rule: `time` is `HH:MM` from a real timestamp; historical records without a confirmed time keep date only (`lastExecuted: "YYYY-MM-DD"`). Nothing is invented.
+- `executions[].runId` (optional for legacy tester-bak data): persisted AutoQA run id. Merging/dedupe rule: when both records have `runId`, equal `runId` is the same execution (idempotent) and different `runId`s are always kept as separate executions even if round/date/time/result are identical (same-minute repeated runs). Records without `runId` keep the legacy round/date/time/result matching, and a newly matched AutoQA run enriches the legacy execution with its `runId`.
 
 ## Overview HTML (`test-overview.html` / `测试总览.html`)
 
@@ -234,7 +271,7 @@ npm run cli -- workspace init \
   --project 习思三期 \
   --feature 回归验证 \
   --date 2026-12-23 \
-  --env https://101.200.38.132
+  --env https://test.example.test
 
 npm run cli -- overview \
   --project 习思三期 \
@@ -248,7 +285,9 @@ Expected result: `requirements=35/35 cases=287 executed=217 notExecuted=70 execu
 
 ```bash
 npm run typecheck
-npm test          # includes tests/report-workspace.test.ts (11 tests; real-data test auto-skips when tester-bak data is absent)
+npm test          # includes tests/report-workspace.test.ts (11 tests) and tests/report-workspace-p533.test.ts (10 tests; real-data test auto-skips when tester-bak data is absent)
 ```
 
 `tests/report-workspace.test.ts` covers round initialization/increment/no-overwrite, `meta.json` defaults, directory parsing/listing, normalization of unexecuted cases, incremental/idempotent merging, bug lifecycle updates, time enrichment, run/case ingestion with minute-level timestamps, renderer stats/filters/bug badges/escaping, project HTML + round snapshot, CLI prompt/`--ask`/`--no-render`/errors, `run --round-dir` delivery (including `--json` purity), and the real tester-bak 习思三期 matrix drill.
+
+`tests/report-workspace-p533.test.ts` covers cross-project mixed `--runs-dir` isolation + skip warning, same-minute multi-run retention + same-`runId` idempotency + duplicate-`runId` files, legacy matrix compatibility (no `runId`, missing `schemaVersion`/`generatedAt`, extra execution fields), multi-process concurrent `updateTestMatrixFile` updates, stale/malformed lock recovery and live-holder timeout, multi-process exclusive `workspace init` for the same round (CLI and library), concurrent `run --round-dir` deliveries, `RunArchiveError` missing-file reporting + manifest hashes/SHA-256 on retry, CLI archive failure leaving the matrix untouched, `workspace repair-archive` recovery/idempotency, and missing-evidence repair recovery after the evidence file is restored.

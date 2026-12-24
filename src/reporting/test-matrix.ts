@@ -1,7 +1,9 @@
-import { readFile, readdir, stat, writeFile, mkdir } from "node:fs/promises";
+import { mkdir, readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { loadCasesFromPaths } from "../coverage/index.js";
 import type { CoverageCase } from "../coverage/index.js";
+import { withFileLock, writeFileAtomic } from "./matrix-lock.js";
+import type { FileLockOptions } from "./matrix-lock.js";
 import { formatLocalDate, formatLocalTime } from "./workspace.js";
 
 export const MATRIX_SCHEMA_VERSION = 1;
@@ -62,6 +64,8 @@ export interface MatrixExecution {
   time?: string;
   result: MatrixResult;
   note?: string;
+  /** Unique persisted run id from AutoQA runs; legacy tester-bak records have none. */
+  runId?: string;
   [key: string]: unknown;
 }
 
@@ -253,8 +257,18 @@ function normalizeExecution(raw: unknown): MatrixExecution | null {
   if (typeof raw.note === "string" && raw.note.trim().length > 0) {
     execution.note = raw.note.trim();
   }
+  if (typeof raw.runId === "string" && raw.runId.trim().length > 0) {
+    execution.runId = raw.runId.trim();
+  }
   for (const [key, value] of Object.entries(raw)) {
-    if (key === "round" || key === "date" || key === "time" || key === "result" || key === "note") {
+    if (
+      key === "round" ||
+      key === "date" ||
+      key === "time" ||
+      key === "result" ||
+      key === "note" ||
+      key === "runId"
+    ) {
       continue;
     }
     if (value !== undefined) execution[key] = value;
@@ -636,8 +650,89 @@ export async function saveTestMatrixFile(
   const resolved = path.resolve(filePath);
   const output = now !== undefined ? { ...matrix, generatedAt: formatMatrixTimestamp(now) } : matrix;
   await mkdir(path.dirname(resolved), { recursive: true });
-  await writeFile(resolved, `${JSON.stringify(output, null, 2)}\n`, "utf8");
+  await writeFileAtomic(resolved, `${JSON.stringify(output, null, 2)}\n`);
   return resolved;
+}
+
+export interface TestMatrixUpdateOutcome {
+  matrix: TestMatrix;
+  /** When false the existing file is left untouched (no rewrite, no generatedAt bump). */
+  write?: boolean;
+}
+
+export type TestMatrixUpdater = (
+  current: TestMatrix | null
+) => TestMatrixUpdateOutcome | Promise<TestMatrixUpdateOutcome>;
+
+export interface UpdateTestMatrixOptions extends FileLockOptions {
+  /** Fallback project name used only when an existing matrix has no project field. */
+  project?: string;
+  now?: Date;
+}
+
+export interface UpdateTestMatrixResult {
+  matrixPath: string;
+  lockPath: string;
+  matrix: TestMatrix;
+  written: boolean;
+}
+
+/**
+ * Serializes read-modify-write updates of a project matrix across processes
+ * using an exclusive lock file (`<matrixPath>.lock`) and publishes the JSON
+ * atomically (temp file + fsync + rename). Concurrent updates are queued, so
+ * two execution processes never overwrite each other's records.
+ */
+export async function updateTestMatrixFile(
+  filePath: string,
+  updater: TestMatrixUpdater,
+  options: UpdateTestMatrixOptions = {}
+): Promise<UpdateTestMatrixResult> {
+  const matrixPath = path.resolve(filePath);
+  const lockPath = `${matrixPath}.lock`;
+  await mkdir(path.dirname(matrixPath), { recursive: true });
+  const lockOptions: FileLockOptions = {};
+  if (options.timeoutMs !== undefined) lockOptions.timeoutMs = options.timeoutMs;
+  if (options.staleMs !== undefined) lockOptions.staleMs = options.staleMs;
+  if (options.retryDelayMs !== undefined) lockOptions.retryDelayMs = options.retryDelayMs;
+  return withFileLock(
+    lockPath,
+    async () => {
+      let current: TestMatrix | null = null;
+      try {
+        current = await loadTestMatrixFile(matrixPath, {
+          ...(options.project !== undefined ? { project: options.project } : {}),
+          ...(options.now !== undefined ? { now: options.now } : {})
+        });
+      } catch (cause) {
+        if (!(cause instanceof Error) || !/^Test matrix not found:/.test(cause.message)) {
+          throw cause;
+        }
+        current = null;
+      }
+      const outcome = await updater(current);
+      if (outcome.write === false) {
+        return {
+          matrixPath,
+          lockPath,
+          matrix: outcome.matrix,
+          written: false
+        };
+      }
+      const output =
+        options.now !== undefined
+          ? { ...outcome.matrix, generatedAt: formatMatrixTimestamp(options.now) }
+          : outcome.matrix;
+      await writeFileAtomic(matrixPath, `${JSON.stringify(output, null, 2)}\n`);
+      return {
+        matrixPath,
+        lockPath,
+        matrix: output,
+        written: true
+      };
+    },
+    lockOptions
+  );
 }
 
 function roundIdentity(round: MatrixRound): string {
@@ -728,6 +823,15 @@ function findExecutionMatch(
   list: MatrixExecution[],
   incoming: MatrixExecution
 ): ExecutionMatch | null {
+  // AutoQA runs are identified by runId: different runIds are distinct real
+  // executions even if round/date/time/result are identical. Same runId is
+  // always idempotent.
+  if (incoming.runId !== undefined) {
+    const byRunId = list.findIndex((item) => item.runId === incoming.runId);
+    return byRunId >= 0 ? { index: byRunId, mode: "exact" } : null;
+  }
+  // Legacy records without runId keep the previous round/date/time/result
+  // compatibility matching.
   const exactIndex = list.findIndex(
     (item) =>
       item.round === incoming.round &&
@@ -773,10 +877,13 @@ function mergeExecutions(
         if ((existing.note ?? "").length === 0 && incoming.note !== undefined) {
           existing.note = incoming.note;
         }
+        if (existing.runId === undefined && incoming.runId !== undefined) {
+          existing.runId = incoming.runId;
+        }
         copyDefinedExtraFields(
           existing,
           incoming,
-          ["round", "date", "time", "result", "note"] as const
+          ["round", "date", "time", "result", "note", "runId"] as const
         );
       }
       continue;
@@ -1027,6 +1134,8 @@ export async function ingestCasesIntoMatrix(
 
 export interface IngestRunsOptions {
   runsDir: string;
+  /** Explicit persisted result.json paths; when set only these runs are ingested. */
+  resultFiles?: string[];
   project?: string;
   roundLabel?: string;
   roundDate?: string;
@@ -1135,17 +1244,24 @@ export async function ingestRunsIntoMatrix(
   options: IngestRunsOptions
 ): Promise<IngestRunsResult> {
   const runsDir = path.resolve(options.runsDir);
-  const dirStat = await stat(runsDir).catch(() => null);
-  if (dirStat === null || !dirStat.isDirectory()) {
-    throw new Error(`Runs directory not found: ${runsDir}`);
+  const files =
+    options.resultFiles !== undefined
+      ? options.resultFiles.map((file) => path.resolve(file))
+      : await collectResultFiles(runsDir);
+  if (options.resultFiles === undefined) {
+    const dirStat = await stat(runsDir).catch(() => null);
+    if (dirStat === null || !dirStat.isDirectory()) {
+      throw new Error(`Runs directory not found: ${runsDir}`);
+    }
   }
   const roundLabel = (options.roundLabel ?? "第1轮").trim() || "第1轮";
-  const files = await collectResultFiles(runsDir);
   const warnings: string[] = [];
   const runs: IngestedRunSummary[] = [];
   const incomingCases: Array<Record<string, unknown>> = [];
+  const incomingCaseById = new Map<string, Record<string, unknown>>();
   const roundDates = new Set<string>();
   const runProjects = new Set<string>();
+  const skippedOtherProject: Array<{ runId: string; project: string }> = [];
   let skippedRuns = 0;
 
   for (const file of files) {
@@ -1166,11 +1282,15 @@ export async function ingestRunsIntoMatrix(
       skippedRuns += 1;
       continue;
     }
-    if (parsed.project.length > 0) runProjects.add(parsed.project);
-    if (options.project !== undefined && parsed.project.length > 0 && parsed.project !== options.project) {
+    if (options.project !== undefined && parsed.project !== options.project) {
       skippedRuns += 1;
+      skippedOtherProject.push({
+        runId: parsed.runId,
+        project: parsed.project.length > 0 ? parsed.project : "(project missing)"
+      });
       continue;
     }
+    if (parsed.project.length > 0) runProjects.add(parsed.project);
     let date = "";
     let time: string | undefined;
     const startParts = parseTimestampToExecutionTime(parsed.startedAt);
@@ -1200,18 +1320,38 @@ export async function ingestRunsIntoMatrix(
       round: roundLabel,
       date,
       result,
-      note
+      note,
+      runId: parsed.runId
     };
     if (time !== undefined) execution.time = time;
     const reqFromTags = requirementIdFromTags(parsed.tags);
     const req = reqFromTags ?? options.requirementId ?? null;
-    incomingCases.push({
-      id: parsed.caseId,
-      title: parsed.title,
-      priority: parsed.priority,
-      req,
-      executions: [execution]
-    });
+    const existingIncomingCase = incomingCaseById.get(parsed.caseId);
+    if (existingIncomingCase !== undefined) {
+      const executions = existingIncomingCase.executions as Array<Record<string, unknown>>;
+      executions.push(execution);
+      if (existingIncomingCase.req === null && req !== null) existingIncomingCase.req = req;
+      if (
+        (typeof existingIncomingCase.title !== "string" ||
+          existingIncomingCase.title.length === 0) &&
+        parsed.title.length > 0
+      ) {
+        existingIncomingCase.title = parsed.title;
+      }
+      if (existingIncomingCase.priority === null && parsed.priority !== null) {
+        existingIncomingCase.priority = parsed.priority;
+      }
+    } else {
+      const incomingCase: Record<string, unknown> = {
+        id: parsed.caseId,
+        title: parsed.title,
+        priority: parsed.priority,
+        req,
+        executions: [execution]
+      };
+      incomingCaseById.set(parsed.caseId, incomingCase);
+      incomingCases.push(incomingCase);
+    }
     if (date.length > 0) roundDates.add(date);
     const summary: IngestedRunSummary = {
       runId: parsed.runId,
@@ -1225,6 +1365,19 @@ export async function ingestRunsIntoMatrix(
     runs.push(summary);
   }
 
+  if (skippedOtherProject.length > 0) {
+    const preview = skippedOtherProject
+      .slice(0, 8)
+      .map((item) => `${item.runId} (${item.project})`)
+      .join(", ");
+    const more =
+      skippedOtherProject.length > 8
+        ? `, ... +${skippedOtherProject.length - 8} more`
+        : "";
+    warnings.push(
+      `Skipped ${skippedOtherProject.length} run(s) from other project(s) while building "${matrix.project}" matrix: ${preview}${more}`
+    );
+  }
   if (runProjects.size > 1) {
     warnings.push(
       `Runs from multiple projects were ingested into "${matrix.project}": ${Array.from(runProjects).sort().join(", ")}`

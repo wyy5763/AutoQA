@@ -197,6 +197,21 @@ async function handle(method: string, params: Record<string, unknown>): Promise<
     case "page.currentUrl": {
       return getPage(String(params.space), String(params.label)).url();
     }
+    case "page.cdp": {
+      const page = getPage(String(params.space), String(params.label));
+      const rawParams = params.params;
+      const cdpParams =
+        rawParams !== null && typeof rawParams === "object" && !Array.isArray(rawParams)
+          ? (rawParams as Record<string, unknown>)
+          : {};
+      const rawOptions = params.options;
+      const cdpOptions =
+        rawOptions !== null && typeof rawOptions === "object" && !Array.isArray(rawOptions)
+          ? (rawOptions as { timeout?: number })
+          : undefined;
+      const result = await page.cdp(String(params.method), cdpParams, cdpOptions);
+      return result ?? null;
+    }
     case "page.click": {
       const page = getPage(String(params.space), String(params.label));
       const options: Record<string, unknown> = {};

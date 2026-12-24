@@ -1,5 +1,16 @@
-import { copyFile, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import {
+  copyFile,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  stat,
+  unlink,
+  writeFile
+} from "node:fs/promises";
 import path from "node:path";
+import { writeFileAtomic } from "./matrix-lock.js";
 
 export const DEFAULT_REPORTS_ROOT = "reports";
 export const DEFAULT_AUTHOR = "未登记";
@@ -21,6 +32,7 @@ export const ROUND_META_FILE = "meta.json";
 export const ROUND_OVERVIEW_SNAPSHOT = "测试总览.html";
 export const PROJECT_MATRIX_FILE = "test-matrix.json";
 export const PROJECT_OVERVIEW_FILE = "test-overview.html";
+export const ARCHIVE_MANIFEST_FILE = "archive-manifest.json";
 
 export interface RoundMeta {
   project: string;
@@ -391,14 +403,22 @@ export async function initReportRound(options: InitReportRoundOptions): Promise<
   const roundDirName = buildRoundDirectoryName({ date, feature, round });
   const roundDir = path.join(reportsRoot, roundDirName);
   const projectDir = path.join(reportsRoot, safeDirectorySegment(project, "项目"));
-  if (await pathExists(roundDir)) {
-    throw new ReportRoundExistsError(roundDir);
-  }
 
   const evidenceDir = path.join(roundDir, ROUND_EVIDENCE_DIR);
   const scriptsDir = path.join(roundDir, ROUND_SCRIPTS_DIR);
+  await mkdir(reportsRoot, { recursive: true });
   await mkdir(projectDir, { recursive: true });
-  await mkdir(roundDir, { recursive: true });
+  // Exclusive, atomic directory creation: concurrent initializations of the
+  // same round race on mkdir(); exactly one succeeds and losers never touch
+  // the winner's meta.json or templates.
+  try {
+    await mkdir(roundDir);
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new ReportRoundExistsError(roundDir);
+    }
+    throw cause;
+  }
   await mkdir(evidenceDir, { recursive: true });
   await mkdir(scriptsDir, { recursive: true });
 
@@ -439,51 +459,240 @@ export async function initReportRound(options: InitReportRoundOptions): Promise<
   };
 }
 
-async function pathExists(target: string): Promise<boolean> {
-  try {
-    await stat(target);
-    return true;
-  } catch (cause) {
-    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw cause;
-  }
-}
-
 export function roundLabelFromMeta(meta: RoundMeta): string {
   return `第${meta.round}轮`;
+}
+
+export interface ArchiveManifestFile {
+  name: string;
+  bytes: number;
+  sha256: string;
+}
+
+export interface ArchiveManifest {
+  schemaVersion: 1;
+  runId: string;
+  archivedAt: string;
+  roundDir: string;
+  sourceDirectory: string | null;
+  files: ArchiveManifestFile[];
+}
+
+export interface ArchiveRunOptions {
+  /** Files referenced by result.evidence[].path that must also be archived. */
+  evidenceFiles?: string[];
+  /** Original persisted run directory (for traceability in manifest/errors). */
+  sourceDirectory?: string;
+  now?: Date;
+  retryHint?: string;
+}
+
+export interface RunArchiveErrorDetails {
+  runId: string;
+  roundDir: string;
+  archiveDir: string;
+  reason: string;
+  missingFiles?: string[];
+  retryHint?: string;
+  cause?: unknown;
+}
+
+export class RunArchiveError extends Error {
+  readonly runId: string;
+  readonly roundDir: string;
+  readonly archiveDir: string;
+  readonly reason: string;
+  readonly missingFiles: string[];
+  readonly retryHint?: string;
+  readonly originalCause?: unknown;
+
+  constructor(details: RunArchiveErrorDetails) {
+    const missing =
+      details.missingFiles !== undefined && details.missingFiles.length > 0
+        ? ` Missing file(s): ${details.missingFiles.join(", ")}.`
+        : "";
+    const retry = details.retryHint !== undefined ? ` Retry: ${details.retryHint}` : "";
+    super(
+      `Run archive failed for run "${details.runId}" in round "${details.roundDir}" (target: ${details.archiveDir}): ${details.reason}.${missing}${retry}`
+    );
+    this.name = "RunArchiveError";
+    this.runId = details.runId;
+    this.roundDir = details.roundDir;
+    this.archiveDir = details.archiveDir;
+    this.reason = details.reason;
+    this.missingFiles = details.missingFiles ?? [];
+    if (details.retryHint !== undefined) this.retryHint = details.retryHint;
+    if (details.cause !== undefined) this.originalCause = details.cause;
+  }
+
+  withRetryHint(retryHint: string): RunArchiveError {
+    return new RunArchiveError({
+      runId: this.runId,
+      roundDir: this.roundDir,
+      archiveDir: this.archiveDir,
+      reason: this.reason,
+      ...(this.missingFiles.length > 0 ? { missingFiles: this.missingFiles } : {}),
+      retryHint,
+      ...(this.originalCause !== undefined ? { cause: this.originalCause } : {})
+    });
+  }
 }
 
 export interface ArchivedRunArtifacts {
   archiveDir: string;
   files: string[];
+  manifestPath: string;
+  manifest: ArchiveManifest;
+}
+
+async function fileStat(target: string): Promise<Awaited<ReturnType<typeof stat>> | null> {
+  try {
+    return await stat(target);
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return null;
+    return null;
+  }
+}
+
+async function hashFile(filePath: string): Promise<{ bytes: number; sha256: string }> {
+  const content = await readFile(filePath);
+  return {
+    bytes: content.byteLength,
+    sha256: createHash("sha256").update(content).digest("hex")
+  };
 }
 
 /**
- * Copies persisted run artifacts into `<roundDir>/证据/<runId>/` so that every
- * round folder is self-contained (evidence + persisted result in one place).
+ * Copies persisted run artifacts (result.json/evidence-index.json/events.json)
+ * plus referenced evidence files into `<roundDir>/证据/<runId>/`, publishes
+ * each file via temp+rename, and writes `archive-manifest.json` with sizes and
+ * SHA-256 hashes. Any failure throws a traceable `RunArchiveError` so callers
+ * can avoid recording an execution whose evidence was not archived.
  */
 export async function archiveRunToRound(
   roundDir: string,
   runId: string,
-  sourceFiles: string[]
+  sourceFiles: string[],
+  options: ArchiveRunOptions = {}
 ): Promise<ArchivedRunArtifacts> {
-  const archiveDir = path.join(roundDir, ROUND_EVIDENCE_DIR, safeDirectorySegment(runId, "run"));
-  await mkdir(archiveDir, { recursive: true });
-  const copied: string[] = [];
-  for (const source of sourceFiles) {
-    if (!(await fileExists(source))) continue;
-    const destination = path.join(archiveDir, path.basename(source));
-    await copyFile(source, destination);
-    copied.push(destination);
-  }
-  return { archiveDir, files: copied };
-}
+  const resolvedRoundDir = path.resolve(roundDir);
+  const archiveDir = path.join(resolvedRoundDir, ROUND_EVIDENCE_DIR, safeDirectorySegment(runId, "run"));
+  const fail = (reason: string, extra: { missingFiles?: string[]; cause?: unknown } = {}): RunArchiveError =>
+    new RunArchiveError({
+      runId,
+      roundDir: resolvedRoundDir,
+      archiveDir,
+      reason,
+      ...(extra.missingFiles !== undefined ? { missingFiles: extra.missingFiles } : {}),
+      ...(options.retryHint !== undefined ? { retryHint: options.retryHint } : {}),
+      ...(extra.cause !== undefined ? { cause: extra.cause } : {})
+    });
 
-async function fileExists(target: string): Promise<boolean> {
-  try {
-    const info = await stat(target);
-    return info.isFile();
-  } catch {
-    return false;
+  const roundStat = await fileStat(resolvedRoundDir);
+  if (roundStat === null || !roundStat.isDirectory()) {
+    throw fail(`Round directory not found: ${resolvedRoundDir}`);
   }
+  const targetStat = await fileStat(archiveDir);
+  if (targetStat !== null && !targetStat.isDirectory()) {
+    throw fail(`Archive target exists but is not a directory: ${archiveDir}`);
+  }
+
+  const sourceDirectory = options.sourceDirectory;
+  const resolveSource = (value: string): string => {
+    if (path.isAbsolute(value)) return path.resolve(value);
+    return sourceDirectory !== undefined
+      ? path.resolve(sourceDirectory, value)
+      : path.resolve(process.cwd(), value);
+  };
+
+  const entries: Array<{ source: string }> = [];
+  const seenSources = new Set<string>();
+  const addEntry = (source: string): void => {
+    const resolved = resolveSource(source);
+    if (!seenSources.has(resolved)) {
+      seenSources.add(resolved);
+      entries.push({ source: resolved });
+    }
+  };
+  for (const source of sourceFiles) addEntry(source);
+  for (const evidence of options.evidenceFiles ?? []) addEntry(evidence);
+
+  const missingFiles: string[] = [];
+  for (const entry of entries) {
+    const info = await fileStat(entry.source);
+    if (info === null || !info.isFile()) missingFiles.push(entry.source);
+  }
+  if (missingFiles.length > 0) {
+    throw fail("Required archive source file(s) are missing", { missingFiles });
+  }
+
+  try {
+    await mkdir(archiveDir, { recursive: true });
+  } catch (cause) {
+    throw fail(
+      `Unable to create archive directory: ${cause instanceof Error ? cause.message : String(cause)}`,
+      { cause }
+    );
+  }
+
+  const manifestFiles: ArchiveManifestFile[] = [];
+  const copiedFiles: string[] = [];
+  const usedNames = new Map<string, string>();
+  for (const entry of entries) {
+    const baseName = path.basename(entry.source);
+    let destinationName = baseName;
+    let collisionIndex = 1;
+    while (
+      usedNames.has(destinationName) &&
+      usedNames.get(destinationName) !== entry.source
+    ) {
+      collisionIndex += 1;
+      destinationName = `${collisionIndex}-${baseName}`;
+    }
+    usedNames.set(destinationName, entry.source);
+    const destination = path.join(archiveDir, destinationName);
+    if (path.resolve(entry.source) !== path.resolve(destination)) {
+      const tempPath = `${destination}.${process.pid}.${Date.now()}.tmp`;
+      try {
+        await copyFile(entry.source, tempPath);
+        await rename(tempPath, destination);
+      } catch (cause) {
+        await unlink(tempPath).catch(() => undefined);
+        throw fail(
+          `Unable to archive ${entry.source}: ${cause instanceof Error ? cause.message : String(cause)}`,
+          { cause }
+        );
+      }
+    }
+    let hashed;
+    try {
+      hashed = await hashFile(destination);
+    } catch (cause) {
+      throw fail(
+        `Unable to verify archived file ${destination}: ${cause instanceof Error ? cause.message : String(cause)}`,
+        { cause }
+      );
+    }
+    manifestFiles.push({ name: destinationName, ...hashed });
+    copiedFiles.push(destination);
+  }
+
+  const manifest: ArchiveManifest = {
+    schemaVersion: 1,
+    runId,
+    archivedAt: formatLocalDateTime(options.now ?? new Date()),
+    roundDir: resolvedRoundDir,
+    sourceDirectory: sourceDirectory !== undefined ? path.resolve(sourceDirectory) : null,
+    files: manifestFiles
+  };
+  const manifestPath = path.join(archiveDir, ARCHIVE_MANIFEST_FILE);
+  try {
+    await writeFileAtomic(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+  } catch (cause) {
+    throw fail(
+      `Unable to write archive manifest: ${cause instanceof Error ? cause.message : String(cause)}`,
+      { cause }
+    );
+  }
+  return { archiveDir, files: copiedFiles, manifestPath, manifest };
 }
