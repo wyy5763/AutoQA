@@ -3,6 +3,7 @@ import type { TestCycle, TestDimension } from "../../knowledge/index.js";
 import type { ExploredPage, PageElement, RequirementFeature, RequirementModule } from "./types.js";
 import {
   cssTarget,
+  featureText,
   findDownload,
   findInput,
   findPrimaryButton,
@@ -47,7 +48,7 @@ function planTemplate(input: CasePlanInput): CaseTemplate {
     return { kind: "unsupported", reason: "未找到与功能名称匹配的页面，无法生成可执行选择器" };
   }
   const route = page.url;
-  const featureName = input.feature.name;
+  const featureName = featureText(input.requirement, input.feature);
   const uploadCaps = matchedSecurityCapabilities(input.requirement, input.feature, page).some((rule) => rule.capability === "upload");
   const downloadElement = findDownload(page);
   const uploadElement = findUpload(page);

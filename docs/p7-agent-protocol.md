@@ -193,6 +193,7 @@ Orchestrator 不信任 A3 存储的 `gate.passed`，在 `DESIGN_GATE` 阶段重�
   "results": [
     {
       "caseId": "TC-FEAT-001-01",
+      "caseVersion": "a1b2c3d4e5f60718",
       "title": "...",
       "priority": "P1",
       "risk": "caution",
@@ -224,7 +225,7 @@ Orchestrator 不信任 A3 存储的 `gate.passed`，在 `DESIGN_GATE` 阶段重�
 }
 ```
 
-说明：`executed` 统计 `passed + failed` 记录（包含被复用的、已经真实执行过的结果），`reused` 单独标记本轮未重复执行；`requiresApproval` 仅列出已 opt-in 但缺少审批 ID 的用例。
+说明：`executed` 统计 `passed + failed` 记录（包含被复用的、已经真实执行过的结果），`reused` 单独标记本轮未重复执行；`requiresApproval` 仅列出已 opt-in 但缺少审批 ID 的用例。`caseVersion` 是 `computeCaseVersion(testCase)`（对用例内容做规范化后的 SHA-256 前 16 位）：跨轮/恢复复用必须同时满足 `caseId` 与 `caseVersion` 一致；内容变化时旧结果不复用（安全用例重新执行），caution/destructive 用例必须重新审批（只有审批记录 `approvedAt` 晚于该 `caseVersion` 的重新审批请求时才会执行），缺少 `caseVersion` 的历史记录一律不复用。
 
 ### 3.6 A5 `quality-assessment/quality-assessment.json`（`quality-assessment.schema.json`）
 

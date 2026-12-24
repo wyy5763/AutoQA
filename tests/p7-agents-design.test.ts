@@ -594,6 +594,166 @@ test("A3 design gate blocks missing scenarios/exclusions, missing cases, missing
   assert.equal(clean.coverage.gate.passed, true);
 });
 
+test("A3 does not fabricate input scenarios for delete features and does not duplicate permission templates into security", async () => {
+  const setup = await setupDesignInputs("autoqa-a3-quality-");
+  const agent = new TestDesignAgent();
+  const designDir = path.join(setup.workspaceDir, "test-design-quality");
+  const result = await agent.run(
+    { requirementsFile: setup.requirementsFile, explorationFile: setup.explorationFile },
+    createAgentContext({
+      projectId: "demo",
+      agentType: "test_design",
+      stage: "TEST_DESIGN",
+      workspaceDir: setup.workspaceDir,
+      artifactsDir: designDir
+    })
+  );
+  assert.equal(result.status, "completed");
+  const scenariosFile = JSON.parse(await readFile(path.join(designDir, "test-scenarios.json"), "utf8")) as TestScenariosFile;
+  const coverage = JSON.parse(await readFile(path.join(designDir, "test-design-coverage.json"), "utf8")) as {
+    gate: { passed: boolean };
+    stats: { missingCells: number };
+  };
+  assert.equal(coverage.gate.passed, true);
+  assert.equal(coverage.stats.missingCells, 0);
+
+  // Delete feature (FEAT-002) must not borrow the shared input/button to fabricate empty/long-input scenarios.
+  const deleteFeatureScenarios = scenariosFile.scenarios.filter((item) => item.featureId === "FEAT-002");
+  assert.ok(deleteFeatureScenarios.length > 0);
+  assert.equal(
+    deleteFeatureScenarios.filter((item) => item.dimension === "exception" || item.dimension === "boundary").length,
+    0
+  );
+  for (const dimension of ["exception", "boundary"] as const) {
+    const exclusion = scenariosFile.exclusions.find(
+      (item) => item.featureId === "FEAT-002" && item.dimension === dimension
+    );
+    assert.ok(exclusion, `FEAT-002/${dimension} should be an honest exclusion`);
+    assert.ok(exclusion?.reason.includes("删除"), `FEAT-002/${dimension} exclusion should explain delete risk`);
+  }
+
+  // Permission templates live in the permission dimension only; security keeps its own capability templates.
+  const permissionTitles = new Set(
+    scenariosFile.scenarios.filter((item) => item.dimension === "permission").map((item) => item.title)
+  );
+  const securityScenarios = scenariosFile.scenarios.filter((item) => item.dimension === "security");
+  assert.ok(permissionTitles.size > 0);
+  assert.ok(securityScenarios.length > 0);
+  assert.ok(
+    securityScenarios.every((item) => !permissionTitles.has(item.title)),
+    "permission templates should not be duplicated under the security dimension"
+  );
+  assert.ok(securityScenarios.some((item) => item.title.includes("XSS")));
+  assert.ok(securityScenarios.some((item) => item.title.includes("重复提交")));
+  assert.ok(securityScenarios.every((item) => !item.automatable && (item.unsupportedReason ?? "").length > 0));
+});
+
+test("A2 does not classify pages with a logout menu as AUTH, and A3 selects the matching keyword input", async () => {
+  const dir = await makeTempDir("autoqa-a3-page-");
+  const workspaceDir = path.join(dir, "task");
+  const reqFile = await writeJson(path.join(dir, "requirement.json"), {
+    requirements: [
+      {
+        name: "示例系统",
+        priority: "P1",
+        features: [
+          {
+            name: "搜索",
+            description: "",
+            businessRules: [{ description: "关键词支持按状态筛选" }],
+            roles: ["管理员"],
+            risk: "low",
+            flow: ["打开首页", "输入关键词", "点击搜索"]
+          }
+        ]
+      }
+    ]
+  });
+  const featureMapFile = await writeJson(path.join(dir, "feature-map.json"), {
+    schemaVersion: 1,
+    generatedAt: "2026-12-24T00:00:00.000Z",
+    project: "demo",
+    env: "test",
+    source: { requestedUrls: [`${BASE_URL}/`], method: "ego-browser", collectApi: false, expandMenus: false, depth: 1, maxPages: 10, sameOriginOnly: true, apiCapture: "disabled" },
+    pages: [
+      {
+        url: `${BASE_URL}/`,
+        route: "/",
+        title: "AutoQA Explorer Demo 首页",
+        features: [
+          { label: "退出登录", type: "menu", selector: "a:nth-of-type(4)", context: "nav" },
+          { label: "搜索", type: "button", selector: "button#search", context: "main" },
+          { label: "备注", type: "input", selector: "textarea#note", context: "main" },
+          { label: "请输入关键词", type: "input", selector: "input#kw", context: "main" },
+          { label: "状态", type: "input", selector: "select#status", context: "main" }
+        ],
+        apiEndpoints: [],
+        links: [],
+        errors: []
+      }
+    ],
+    features: []
+  });
+  const a1 = new RequirementAnalysisAgent();
+  const a1Result = await a1.run(
+    { sources: [{ filePath: reqFile }] },
+    createAgentContext({
+      projectId: "demo",
+      agentType: "requirement_analysis",
+      stage: "REQUIREMENT_ANALYSIS",
+      workspaceDir,
+      artifactsDir: path.join(workspaceDir, "requirement-analysis")
+    })
+  );
+  assert.equal(a1Result.status, "completed");
+  const requirementsFile = path.join(workspaceDir, "requirement-analysis", "requirement-analysis.json");
+  const a2 = new PageExplorationAgent();
+  const a2Result = await a2.run(
+    { featureMapFile },
+    createAgentContext({
+      projectId: "demo",
+      agentType: "page_exploration",
+      stage: "PAGE_EXPLORATION",
+      workspaceDir,
+      artifactsDir: path.join(workspaceDir, "page-exploration")
+    })
+  );
+  assert.equal(a2Result.status, "completed");
+  const explorationFile = path.join(workspaceDir, "page-exploration", "page-exploration.json");
+  const exploration = JSON.parse(await readFile(explorationFile, "utf8")) as PageExploration;
+  assert.notEqual(exploration.pages[0]?.pageType, "AUTH", "logout menu must not make the page an AUTH page");
+  assert.equal(exploration.pages[0]?.pageType, "FORM");
+
+  const designDir = path.join(workspaceDir, "test-design");
+  const a3 = new TestDesignAgent();
+  const a3Result = await a3.run(
+    { requirementsFile, explorationFile, environment: "test" },
+    createAgentContext({
+      projectId: "demo",
+      agentType: "test_design",
+      stage: "TEST_DESIGN",
+      workspaceDir,
+      artifactsDir: designDir
+    })
+  );
+  assert.equal(a3Result.status, "completed", a3Result.unknowns.join(" | "));
+  const scenariosFile = JSON.parse(await readFile(path.join(designDir, "test-scenarios.json"), "utf8")) as TestScenariosFile;
+  const casesFile = JSON.parse(await readFile(path.join(designDir, "test-cases.json"), "utf8")) as TestCasesFile;
+  const functional = scenariosFile.scenarios.find((item) => item.dimension === "functional");
+  assert.equal(functional?.automatable, true, "functional search should be automatable on a non-AUTH page");
+  assert.ok(functional?.caseId);
+  const functionalCase = casesFile.cases.find((item) => item.id === functional?.caseId);
+  assert.ok(functionalCase);
+  const fillStep = functionalCase?.steps.find((step) => step.action === "fill");
+  assert.equal(fillStep?.target, "css:input#kw", "should fill the keyword input, not the first unrelated input");
+  const clickStep = functionalCase?.steps.find((step) => step.action === "click");
+  assert.equal(clickStep?.target, "css:button#search");
+  assert.ok((functionalCase?.assertions.length ?? 0) > 0);
+  const securityTitles = scenariosFile.scenarios.filter((item) => item.dimension === "security").map((item) => item.title);
+  assert.ok(securityTitles.some((title) => title.includes("XSS")));
+  assert.ok(securityTitles.every((title) => !title.includes("未登录直接访问受保护页面")));
+});
+
 test("A3 routes retest-request gaps into new retest scenarios while preserving previous ids", async () => {
   const setup = await setupDesignInputs("autoqa-a3-retest-");
   const agent = new TestDesignAgent();

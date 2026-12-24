@@ -45,9 +45,9 @@ Orchestrator 是**调度基础设施**，不是第七个业务 Agent：它不产
 ### 2.1 各 Agent 的关键确定性规则
 
 - **A1**：解析 Markdown 标题/列表/规则行，生成稳定 `REQ/FEAT` 编号与 `文件#L行号` 来源引用；`待确认/TBD` 进入 `unknowns`；`.docx/.doc/.pdf` 不伪造解析结果，仅输出 warning/unknown。
-- **A2**：直接复用 `exploreSite()`；未访问同源链接列为 `explorationStatus: "unexplored"` 并记录 `unexploredReason`；页面原型由知识库 `page-patterns/page-types.json` 分类；错误→`failed/partial`；全部页面未访问→`failed`。
-- **A3**：9 维度（`functional/exception/boundary/permission/security/business_logic/data_consistency/compatibility/ux`）；P-CYCLE/R-CYCLE/D-CYCLE 持久化模板；删除类 `DELETE_UNSUPPORTED`、下载类 `DOWNLOAD_UNSUPPORTED` 等不被伪装为可执行；DSL 能力不足的场景标记 `automatable: false` + `unsupportedReason` 并写入 `design-gaps.json` 的 `unsupportedCapabilities`；设计门禁阻断项见 `knowledge/workflow-rules/coverage-gate.json`。
-- **A4**：逐条 `validateTestCase` + 项目隔离（`project === projectId`）+ `evaluateCasePreconditions`；未 opt-in 的 caution/destructive 按风险策略阻断；已 opt-in 但缺审批进入 `requiresApproval` 并返回 `nextAction: "approval_required"`；按 `runId/caseId` 复用已执行记录，不重复执行危险操作；`dryRun` 不启动浏览器。
+- **A2**：直接复用 `exploreSite()`；未访问同源链接列为 `explorationStatus: "unexplored"` 并记录 `unexploredReason`；页面原型由知识库 `page-patterns/page-types.json` 分类（匹配标签时忽略“退出登录/注销/logout”等退出类标签，避免普通页面被误判为 `AUTH`）；错误→`failed/partial`；全部页面未访问→`failed`。
+- **A3**：9 维度（`functional/exception/boundary/permission/security/business_logic/data_consistency/compatibility/ux`）；P-CYCLE/R-CYCLE/D-CYCLE 持久化模板；删除类功能不借用同页共享输入/按钮伪造异常/边界场景（记为排除原因），权限模板只在 permission 维度生成（不重复进入 security），输入/按钮匹配使用功能名称+规则+流程文本（多输入框页面选择匹配输入而非首个无关控件）；删除类 `DELETE_UNSUPPORTED`、下载类 `DOWNLOAD_UNSUPPORTED` 等不被伪装为可执行；DSL 能力不足的场景标记 `automatable: false` + `unsupportedReason` 并写入 `design-gaps.json` 的 `unsupportedCapabilities`；设计门禁阻断项见 `knowledge/workflow-rules/coverage-gate.json`。
+- **A4**：逐条 `validateTestCase` + 项目隔离（`project === projectId`）+ `evaluateCasePreconditions`；未 opt-in 的 caution/destructive 按风险策略阻断；已 opt-in 但缺审批进入 `requiresApproval` 并返回 `nextAction: "approval_required"`；跨轮/恢复复用同时校验 `caseId` 与用例内容哈希 `caseVersion`（`computeCaseVersion`）——内容变化时不复用旧结果：安全用例重新执行，caution/destructive 用例必须重新审批（旧审批不作数，仅接受 `approvedAt` 晚于本次内容变更审批请求的新审批），缺少 `caseVersion` 的历史记录不复用；`dryRun` 不启动浏览器。
 - **A5**：不信任 `passed`——缺少断言/证据判 `unverified`；`locator_failure/timeout/step_failure/unknown` 归为自动化故障（不计产品缺陷，`falsePositiveRisk: true`）；缺陷分类含 `FUNC/LOGIC/SECURITY/DATA/DESIGN/UX/COMPATIBILITY/ENVIRONMENT/AUTOMATION`；仅可设计修复的缺口（`closable !== false`）触发 `retest-request.json`；P0/P1 未执行/阻断缺口、严重缺陷、证据不足、补测预算耗尽进入 `gate.blockers`。
 - **A6**：六指标口径区分功能识别覆盖率、测试设计覆盖率、测试执行覆盖率、测试通过率、异常场景覆盖率、安全场景覆盖率；生成用例数不等于执行覆盖率；阻塞/跳过/未执行不计通过；质量门禁未通过或存在 critical/high 缺陷时发布建议为“不建议发布”；报告与执行记录/证据可追溯；支持 tester-bak 兼容的 `reports/{date}-{feature}-第{N}轮/`（`meta.json`、`05-测试交付报告.md`、`04-缺陷清单.md`、`测试报告.html`、`test-report.json`）。
 
@@ -68,7 +68,7 @@ REQUIREMENT_ANALYSIS → PAGE_EXPLORATION → TEST_DESIGN → DESIGN_GATE
 
 - `RETEST_REQUIRED`：A5 生成 `retest-request.json` 且预算允许时，`retestRounds += 1`、`retestHistory` 记录本轮请求，重置 `TEST_DESIGN…TEST_REPORT` 为 `pending`，第 N+1 轮从 `TEST_DESIGN` 开始；A1/A2 产物跨轮复用。
 - 补测预算（`maxRetestRounds`，默认 3）用尽时不再请求补测，剩余缺口通过质量门禁、`stats.retestBudgetExhausted`/报告风险分析保留。
-- `WAITING_APPROVAL`：`TEST_EXECUTION` 返回 `approval_required` 时暂停；`approve()` 校验 Risk Policy 后记录 `approvals` 并将 `TEST_EXECUTION` 重置为 `pending`；再次运行从 `TEST_EXECUTION` 继续，已执行用例按 `caseId/runId` 复用（包括跨轮）。
+- `WAITING_APPROVAL`：`TEST_EXECUTION` 返回 `approval_required` 时暂停；`approve()` 校验 Risk Policy 后记录 `approvals`（含 `approvedAt`）并将 `TEST_EXECUTION` 重置为 `pending`；再次运行从 `TEST_EXECUTION` 继续，内容未变（`caseId + caseVersion` 一致）的已执行用例直接复用（包括跨轮），内容变化的危险用例必须重新审批，避免恢复后重复执行危险操作。
 - `NEEDS_INPUT`：缺少需求文件、缺少 Ego runtime、项目不一致等输入缺失；修复输入后 `resume`。
 - `BLOCKED`：设计门禁未通过或不可恢复的策略阻断；修复产物后 `resume`。
 - `FAILED`：阶段失败（重试 `maxStageRetries` 次后）或预算耗尽；`stats.failedAt` / `stats.remainingStages` 记录精确位置。
@@ -96,7 +96,7 @@ REQUIREMENT_ANALYSIS → PAGE_EXPLORATION → TEST_DESIGN → DESIGN_GATE
   - 任务标记 `COMPLETED` 但阶段未完成时回到可恢复状态并告警；
   - 重新计算 `currentStage = firstPendingStage()`。
 - 阶段执行前持久化 `running` 状态与开始事件，结束后持久化 attempts/artifacts/错误/耗时；每个阶段保存 `AgentTask`（`agent-tasks/round-N-STAGE.json`）与 `AgentResult`（`agent-results/round-N-STAGE.json`）。
-- 取消/超时通过 `AbortSignal` 传递到 Agent 与 Runner；已执行且未审批的用例通过 `execution-summary.json` 复用，避免恢复后重复执行危险操作。
+- 取消/超时通过 `AbortSignal` 传递到 Agent 与 Runner；已执行且未审批的用例通过 `execution-summary.json` 复用（要求 `caseId + caseVersion` 一致），避免恢复后重复执行危险操作；用例内容变化时旧结果失效并重新校验/审批。
 
 ## 4. 任务目录与数据隔离
 
@@ -167,4 +167,4 @@ REQUIREMENT_ANALYSIS → PAGE_EXPLORATION → TEST_DESIGN → DESIGN_GATE
 - 上传安全测试使用无害夹具；XSS/注入使用无害探测；越权使用专用 A/B 测试账号与自有数据（`uploadFixturePaths` 仅声明夹具文件）。
 - 真实账号密码/Token 不进入 Prompt、用例、workflow-state 或报告；任务只持久化非敏感输入（`sanitizeInputs`）。
 - 未执行用例不算通过；未自动执行的安全场景、DSL 能力缺口、证据不足均在质量门禁/报告/未执行清单中如实披露。
-- 已执行过的危险操作通过 `caseId/runId` 复用，不在恢复/审批后自动重复执行。
+- 已执行过的危险操作通过 `caseId + caseVersion` 复用，不在恢复/审批后自动重复执行；用例内容变化时旧审批与旧结果不再适用，必须重新审批。

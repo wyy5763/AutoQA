@@ -9,11 +9,11 @@
 | 测试文件 | 覆盖对象 | 用例数 | 结果 |
 | --- | --- | --- | --- |
 | `tests/p7-ai.test.ts` | AI Provider 接入层：结构化输出修复/重试、超时不伪造、Schema 拒绝、降级、取消、预算、OpenAI 兼容协议、机密保护、环境变量配置 | 15 | 15/15 通过 |
-| `tests/p7-agents-design.test.ts` | A1 需求分析、A2 页面探索、A3 测试设计（规则引擎、场景/用例生成、设计门禁、补测路由、预算截断、AI 建议合并且仅作补充） | 13 | 13/13 通过 |
-| `tests/p7-agents-execution.test.ts` | A4 测试执行（真实 Runner 调用链、风险阻断/审批、dryRun、失败诊断）、A5 质量判断（独立复核、缺陷分类、自动化故障、覆盖缺口、补测计划）、A6 测试报告（六指标、报告工作区、未执行不算通过、高严重度阻断发布） | 12 | 12/12 通过 |
+| `tests/p7-agents-design.test.ts` | A1 需求分析、A2 页面探索、A3 测试设计（规则引擎、场景/用例生成、设计门禁、补测路由、预算截断、AI 建议合并且仅作补充、删除类功能不伪造输入场景、权限模板不重复进入安全维度、退出登录菜单不误判 AUTH、多输入框正确匹配关键词输入） | 15 | 15/15 通过 |
+| `tests/p7-agents-execution.test.ts` | A4 测试执行（真实 Runner 调用链、风险阻断/审批、dryRun、失败诊断、`caseId + caseVersion` 内容哈希复用、变更风险用例重新审批、历史无 `caseVersion` 不复用）、A5 质量判断（独立复核、缺陷分类、自动化故障、覆盖缺口、补测计划）、A6 测试报告（六指标、报告工作区、未执行不算通过、高严重度阻断发布） | 14 | 14/14 通过 |
 | `tests/p7-orchestrator.test.ts` | Orchestrator 端到端：六阶段完整流程、审批、分阶段、设计门禁重评、失败重试与恢复、NEEDS_INPUT、补测闭环与预算耗尽、用例/时长预算、项目隔离/并发锁/取消、AI 建议与降级/调用预算 | 10 | 10/10 通过 |
-| **P7 合计** | | **50** | **50/50 通过** |
-| 全量回归 `npm test` | 原有 149 项 + P7 50 项 | **199** | **199/199 通过** |
+| **P7 合计** | | **54** | **54/54 通过** |
+| 全量回归 `npm test` | 原有 149 项 + P7 54 项 | **203** | **203/203 通过** |
 
 运行方式：
 
@@ -31,7 +31,7 @@ npm test
 | 验收项 | A1 需求分析 | A2 页面探索 | A3 测试设计 | A4 测试执行 | A5 质量判断 | A6 测试报告 |
 | --- | --- | --- | --- | --- | --- | --- |
 | ① 输入合法性 | `A1 agent produces schema-valid requirement-analysis.json and reports missing input as needs_input`；`A1 parses markdown requirements…` | `A2 rejects project mismatch, missing inputs and missing runtime`；`A2 builds schema-valid page exploration…` | `A3 generates schema-valid scenarios and executable DSL cases with a passing design gate` | `A4 dryRun validates without browser, blocks invalid DSL/project cases, and isolates projects` | `A5 detects silently unexecuted cases, keeps AI narrative advisory, and enforces project isolation/cancellation`（项目不一致） | `A6 keeps AI narrative advisory, isolates projects and respects cancellation`（项目不一致） |
-| ② 输出 Schema | 同上（`schema-valid requirement-analysis.json`） | 同上（`schema-valid page exploration`） | 同上（schemas + 每条用例 `validateTestCase` 通过） | `A4 executes validated DSL cases through the existing runner…`（`execution-summary.json`） | `A5 independently reviews real execution results…`（`quality-assessment.json`） | `A6 produces traceable JSON/Markdown/HTML reports…` |
+| ② 输出 Schema | 同上（`schema-valid requirement-analysis.json`） | 同上（`schema-valid page exploration`） | 同上（schemas + 每条用例 `validateTestCase` 通过） | `A4 executes validated DSL cases through the existing runner…`（`execution-summary.json`，记录 `caseVersion`） | `A5 independently reviews real execution results…`（`quality-assessment.json`） | `A6 produces traceable JSON/Markdown/HTML reports…` |
 | ③ 非法模型输出 | `A1 degrades when AI is unavailable and merges valid AI requirement suggestions only as additions` | `A2 uses AI page-type suggestions only for UNKNOWN pages and degrades on AI failure` | `A3 merges AI advisory suggestions, degrades on AI timeout/invalid output, and isolates projects` | 不适用（A4 不调用 AI） | `A5 detects silently unexecuted cases, keeps AI narrative advisory…` + `p7-ai.test.ts`（Schema 不符拒绝） | `A6 keeps AI narrative advisory, isolates projects and respects cancellation` + `p7-ai.test.ts` |
 | ④ AI 超时 | `p7-ai.test.ts`：`AIAssist returns unavailable with TIMEOUT on AI timeout without throwing`、`OpenAICompatibleProvider reports TIMEOUT and CANCELLED without fabricating output` | 同左（`AIAssist` 统一降级），见 `A2 uses AI page-type suggestions…` | `A3 merges AI advisory suggestions, degrades on AI timeout/invalid output…` | 不适用 | 同 `p7-ai.test.ts` 超时降级 + A5 测试 | 同 `p7-ai.test.ts` 超时降级 + A6 测试 |
 | ⑤ AI 不可用 | `A1 degrades when AI is unavailable…` | `A2 uses AI page-type suggestions only for UNKNOWN pages and degrades on AI failure` | `A3 merges AI advisory suggestions, degrades on AI timeout/invalid output…` | 不适用（确定性执行） | `p7-ai.test.ts` `AIAssist degrades gracefully when AI is unavailable…` + A5 测试 | `p7-ai.test.ts` + A6 测试 + `P7 orchestrator keeps AI advisory, degrades when AI is unavailable…` |
@@ -52,7 +52,10 @@ npm test
 | 补测次数受限 | `P7 orchestrator stops retesting when the retest budget is exhausted and keeps remaining gaps in the report` | `maxRetestRounds:0` 时不产生 `round-2`，质量门禁/报告保留可补测缺口与预算耗尽说明（含 `maxRounds=0`/补测轮次已用尽） |
 | 最终报告使用真实数据 | 上述各测试的 A6 断言 + `A6 produces traceable JSON/Markdown/HTML reports…` | `test-report.json` 的 `metrics.counts` 与真实执行记录一致；未执行用例不计入通过；报告工作区 `meta.json/05-测试交付报告.md/04-缺陷清单.md/测试报告.html` 与 `reports/{project}/…` 生成 |
 | 预算控制 | `P7 orchestrator enforces maxCasesPerTask and maxTotalRunMs budgets`；`P7 orchestrator keeps AI advisory, degrades when AI is unavailable, and enforces maxAICalls` | `maxCasesPerTask:2` 截断并披露；`maxTotalRunMs:0` → `FAILED` 且 `stats.remainingStages` 保留 7 阶段与事件 `budget:exceeded`；`maxAICalls:1` 只调用一次、流程仍 `COMPLETED`、告警含预算；`maxRetestRounds`/`maxStageRetries` 见上 |
-| 数据隔离与并发 | `P7 orchestrator isolates projects, handles ambiguous/missing tasks, and rejects concurrent runs of the same task` | 同 `taskId` 跨项目目录隔离；`getStatus` 跨项目返回 `TASK_AMBIGUOUS`、不存在返回 `TASK_NOT_FOUND`；并发 `runTask` 返回 `TASK_BUSY`；`cancelTask` → `CANCELLED` 且不产生 `round-1`；`AbortSignal` 预取消 → `CANCELLED` + `task:cancelled` |
+| 补充用例内容变化场景 | `A4 reuses only unchanged case content (caseVersion) and requires re-approval for changed risky cases`、`A4 never reuses legacy summaries whose records have no caseVersion` | 同内容跨轮复用不启动浏览器；安全用例步骤变化后重新执行；caution 用例步骤变化后旧结果不复用、旧审批不作数并进入 `requiresApproval`，仅 `approvedAt` 晚于本次审批请求的新审批可执行；缺少 `caseVersion` 的历史记录不复用 |
+| 补充 A3 设计质量 | `A3 does not fabricate input scenarios for delete features and does not duplicate permission templates into security` | 删除类功能不再借用共享输入/按钮伪造异常/边界场景（记录为排除原因）；权限模板只出现在 permission 维度，security 维度保留 XSS/注入/重复提交等自身模板 |
+| 补充数据隔离与并发 | `P7 orchestrator isolates projects, handles ambiguous/missing tasks, and rejects concurrent runs of the same task` | 同 `taskId` 跨项目目录隔离；`getStatus` 跨项目返回 `TASK_AMBIGUOUS`、不存在返回 `TASK_NOT_FOUND`；并发 `runTask` 返回 `TASK_BUSY`；`cancelTask` → `CANCELLED` 且不产生 `round-1`；`AbortSignal` 预取消 → `CANCELLED` + `task:cancelled` |
+| 补充 A2/A3 页面原型与输入匹配 | `A2 does not classify pages with a logout menu as AUTH, and A3 selects the matching keyword input` | 含“退出登录”菜单的普通页面不再被误判为 `AUTH`（分类为 `FORM`），功能场景可自动生成；多输入框页面选中 `css:input#kw` 而非无关的 `textarea#note`，按钮选中 `css:button#search` |
 | AI 仅建议、确定性结论不变 | `P7 orchestrator keeps AI advisory, degrades when AI is unavailable, and enforces maxAICalls` | 启用 AI 与 baseline 的 `report.metrics.counts`/质量门禁/缺陷/补测判定深等；AI 叙述仅出现在可读摘要字段；`alwaysFails("UNAVAILABLE")` 全部阶段仍 `completed`、统计与 baseline 相同、无 AI 叙述 |
 
 ## 4. 真实项目验收（§12.3，**尚未执行**）
@@ -68,7 +71,7 @@ npm test
 | 验证 | 命令 | 结果 |
 | --- | --- | --- |
 | 离线全流程冒烟（内存 Ego 替身 + 本地 fixture） | `npm run smoke:p7` | `run#1 WAITING_APPROVAL`（需审批 `TC-FEAT-001-01, TC-FEAT-001-04`）→ `run#2 COMPLETED`，7 阶段全部 `completed(1)`，报告写入 `artifacts/p7-smoke/workspace/.../round-1/test-report` 与 `artifacts/p7-smoke/reports/任务管理-P7冒烟` |
-| 真实 Ego 全流程冒烟（本机 ego-browser 0.6.5.39 + 本地 fixture，非生产） | `npm run smoke:p7-live` | `COMPLETED`，7 阶段 `completed(1)`；页面探索 `{discoveredPages:5, exploredPages:4, unexploredPages:1}`（未探索 `/logout:UNKNOWN` 有原因记录）；用例 `TC-FEAT-001-01/02/03` 3/3 `passed`（每条证据 2、断言 1）；执行 `counts {total:3,passed:3,failed:0,blocked:0,skipped:0,executed:3,reused:0}`；报告 `counts {requirements:1,features:1,scenarios:18,exclusions:2,automatableScenarios:3,cases:3,executed:3,passed:3,failed:0,blocked:0,skipped:0,reused:0,defects:0,severeDefects:0,automationIssues:0,coverageGaps:0,unexecuted:15,retestRounds:0}`；`testExecutionCoverage {totalCases:3, executedCases:3, rate:1}`；发布建议「有条件发布（需修复中低缺陷并披露残余风险）」（因 15 条未自动执行项如实披露） |
+| 真实 Ego 全流程冒烟（本机 ego-browser 0.6.5.39 + 本地 fixture，非生产） | `npm run smoke:p7-live` | `COMPLETED`，7 阶段 `completed(1)`；页面探索 `{discoveredPages:5, exploredPages:4, unexploredPages:1}`（未探索 `/logout:UNKNOWN` 有原因记录；`/index.html:UPLOAD`，不再因“退出登录”菜单误判为 AUTH）；用例 4 条 `TC-FEAT-001-01~04`（功能/异常/边界/UX），执行 `counts {total:4,passed:4,failed:0,blocked:0,skipped:0,executed:4,reused:0}`（每条证据 2、断言 1；功能用例步骤为 `goto:/index.html → fill:css:input#kw:nth-of-type(1) → click:css:button#search`）；报告 `counts {requirements:1,features:1,scenarios:12,exclusions:2,automatableScenarios:4,cases:4,executed:4,passed:4,failed:0,blocked:0,skipped:0,reused:0,defects:0,severeDefects:0,automationIssues:0,coverageGaps:0,unexecuted:8,retestRounds:0}`；`testExecutionCoverage {totalCases:4, executedCases:4, rate:1}`；发布建议「有条件发布（需修复中低缺陷并披露残余风险）」（因 8 条未自动执行项如实披露） |
 | AI 接入层演示 | `npm run example:ai-provider` | 非法 JSON 第 2 次修复成功；自定义 Provider 正常；`AIAssist` 状态 `used,budget`；`AUTOQA_AI_PROVIDER=none` 不启用；缺 API Key 报 `NOT_CONFIGURED`；调用日志写入 `artifacts/ai-provider-demo/ai-calls.jsonl`（不含 Prompt 原文/密钥） |
 | CLI 全子命令手测（`autoqa test-ai`） | `init / run / approve --all --continue / status --json / report / status --task missing-task / stage TEST_REPORT` | `init` exit 0（`CREATED`，7 阶段 `pending`）；`run` exit 3（`WAITING_APPROVAL`，`requires: ["TC-FEAT-001-01","TC-FEAT-001-04"]`）；`approve --all --continue` exit 0 → `COMPLETED`；`status --json` exit 0；`report` exit 0 列出 6 个报告文件（`test-report.json/.md/.html`、`defects.md`、`coverage-analysis.json`、`unexecuted.json`）及报告工作区目录（`自动化脚本/ 证据/ 01~06 md meta.json test-report.json 测试报告.html`）；未知任务 `[TASK_NOT_FOUND]` exit 1；已完成任务再执行单阶段 `[STAGE_ORDER]` exit 1；未知参数 exit 1 |
 
@@ -96,3 +99,20 @@ npm test
 4. **A2 任务取消未单独测试**：由 `BaseAgent` 统一状态映射保证，A1/A3/A4/A5/A6 与 Orchestrator 均有取消测试。
 5. **A5 对 P0/P1 被审批阻断场景的处理**：作为 `automationIssues`/`blockers`/`disclosures` 记录，不伪造产品缺陷，也不计为通过。
 6. **测试产物与真实环境信息**：`artifacts/`、`reports/` 已被 `.gitignore` 忽略；`workflow-state.json` 不写入 `env`/凭据；报告与用例不回写敏感值。
+7. **A3 自动用例断言强度**：DSL v0.3 仅有 `text/url/visible/not-visible/count` 断言，`functional/exception/boundary` 的自动用例只能断言页面控件可见/页面结构（P-CYCLE 用例额外断言写入值文本再读）。这些用例能验证“脚本可执行、页面未崩溃”，**不能单独证明业务结果正确**；已在 `docs/p7-dsl-gaps.md` 记录为属性值/表单值/网络/响应体断言缺口，真实项目验收需结合人工核对，不能仅凭 `passed` 判定业务通过。
+8. **A1 需求文档格式**：当前确定性解析支持 `.md/.markdown/.txt/.json`；`.docx/.doc/.pdf` 不做伪造解析，只产生 warnings/unknowns（已在 A1 中显式披露）。
+
+## 7. P7 评审问题复核记录
+
+针对 P7 提交后的代码评审意见，本轮完成了逐项复核与可修复缺陷的处理（均未增加新功能、未改动 DSL v0.3）：
+
+| 评审关注点 | 复核结论 | 处理与证据 |
+| --- | --- | --- |
+| A4 跨轮按 `caseId` 复用未校验用例内容变化 | **确认为真实缺陷**：注释声称含步骤哈希，实际仅按 `caseId` 复用 | 已修复：执行记录写入 `caseVersion = computeCaseVersion(testCase)`，复用要求 `caseId + caseVersion` 一致；安全用例内容变更后重新执行；caution/destructive 用例内容变更后旧结果与旧审批均失效，必须重新审批（仅接受 `approvedAt` 晚于本次重新审批请求的审批）；缺少 `caseVersion` 的历史记录不复用。测试：`A4 reuses only unchanged case content…`、`A4 never reuses legacy summaries…` |
+| A3 生成模板化/噪声场景 | **部分确认**：删除类功能借用同页共享输入/按钮生成“空输入/超长输入”伪场景；权限模板被同时复制进 security 维度 | 已修复：删除类功能异常/边界改为诚实排除原因；security 维度跳过 permission 模板并保留 XSS/注入/重复提交等自身模板。测试：`A3 does not fabricate input scenarios…` |
+| A2/A3 页面原型与控件匹配 | **确认为真实缺陷**：含“退出登录”菜单的页面被 `AUTH` 的“登录”子串误判，导致功能用例无法生成；多输入框页面回退到首个无关输入框 | 已修复：页面原型分类忽略退出/注销类标签；输入/按钮匹配使用功能名称+规则+流程文本，选中关键词输入框与搜索按钮。真实 Ego 冒烟功能用例由“被排除”变为可执行并通过（4/4） |
+| A3 自动用例断言强度 | **确认存在局限**：`functional/exception/boundary` 用例当前只能断言页面文本/控件可见性，无法证明业务结果正确 | 已在 `docs/p7-dsl-gaps.md` 记录为属性值/表单值/网络/响应体断言缺口，并写入已知限制；P-CYCLE 用例提供写入后文本再读断言；需真实项目人工核对，不得仅凭 `passed` 判定业务通过 |
+| A1 PDF/DOCX 解析 | **确认为已知限制**：当前只解析 md/txt/json，PDF/DOCX 不伪造结果 | 已在 A1 行为与文档中披露，待后续版本引入解析器后扩展 |
+| A2 复杂弹窗/动态 Tab/深层流程 | **需真实项目验证**：当前复用既有 Explorer，本地 fixture 无法覆盖 | 待用户提供授权测试环境后执行 §12.3 的 12 步验收 |
+| A5 真实缺陷识别质量 | 离线 fixture 已覆盖断言失败→产品缺陷、自动化故障不计缺陷、未执行/证据不足阻断；真实缺陷样本待验证 | 待授权测试环境注入预置缺陷后验证 |
+| AI 真实模型效果 | 仅 Mock/脚本化 Provider 与本地 HTTP 模拟验证协议、修复重试、超时、降级与预算 | 待本地配置真实 API Key 后联调 |

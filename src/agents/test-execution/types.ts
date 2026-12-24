@@ -7,6 +7,8 @@ export interface ExecutionApproval {
   caseId: string;
   approvalId: string;
   approvedBy?: string;
+  /** ISO timestamp when the approval was recorded; used to prove re-approval after a case changed. */
+  approvedAt?: string;
 }
 
 export interface ApprovalRecord {
@@ -18,6 +20,8 @@ export interface ApprovalRecord {
 
 export interface ExecutionCaseResultRecord {
   caseId: string;
+  /** Stable content hash of the executed case; reuse requires the same caseVersion. */
+  caseVersion?: string;
   title: string;
   priority?: Priority;
   risk: "safe" | "caution" | "destructive";

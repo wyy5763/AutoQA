@@ -859,7 +859,8 @@ export class AgentOrchestrator {
       const approvals: ExecutionApproval[] = (state.approvals ?? []).map((record) => ({
         caseId: record.caseId,
         approvalId: record.approvalId,
-        ...(record.approvedBy !== undefined ? { approvedBy: record.approvedBy } : {})
+        ...(record.approvedBy !== undefined ? { approvedBy: record.approvedBy } : {}),
+        ...(record.approvedAt !== undefined ? { approvedAt: record.approvedAt } : {})
       }));
       let previousExecutionFile: string | undefined;
       if (round > 1) {

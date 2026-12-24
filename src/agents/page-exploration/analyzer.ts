@@ -13,8 +13,15 @@ import type {
 
 const ASSET_EXTENSION = /\.(?:png|jpe?g|gif|svg|ico|css|js|map|woff2?|ttf|eot|zip|rar|7z|mp4|mp3|pdf)$/i;
 
+const LOGOUT_LABEL = /(退出登录|退出|注销|登出|logout|sign\s*out|signout)/i;
+
 function pageText(page: PageBaseline): string {
-  const labels = page.features.map((feature) => feature.label).join(" ");
+  // Logout/exit menu labels contain "登录" as a substring; they must not turn
+  // an ordinary page into an AUTH (login) page.
+  const labels = page.features
+    .map((feature) => feature.label)
+    .filter((label) => !LOGOUT_LABEL.test(label))
+    .join(" ");
   return `${page.title} ${page.route} ${labels}`;
 }
 

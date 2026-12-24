@@ -409,6 +409,145 @@ test("A4 reports failed assertions as failed records with diagnosis categories",
   assert.equal(summary.counts.executed, summary.counts.passed + summary.counts.failed);
 });
 
+test("A4 reuses only unchanged case content (caseVersion) and requires re-approval for changed risky cases", async () => {
+  const dir = await makeTempDir("autoqa-a4-reuse-");
+  const pipeline = await prepareDesignPipeline("demo", dir);
+  const allCases = pipeline.cases.cases;
+  const round1 = await runA4(
+    pipeline,
+    { runtime: createFakeRuntime().runtime, allowCaution: true, approvals: approvalsFor(allCases) },
+    { artifactsDir: path.join(pipeline.workspaceDir, "exec-round1") }
+  );
+  assert.equal(round1.result.status, "completed");
+  assert.equal(round1.summary.counts.passed, allCases.length);
+  const round1File = path.join(round1.artifactsDir, "execution-summary.json");
+  const versions = new Map(round1.summary.results.map((item) => [item.caseId, item.caseVersion]));
+  assert.ok(round1.summary.results.every((item) => typeof item.caseVersion === "string" && item.caseVersion.length > 0));
+
+  // 1) Same content across rounds: everything reused, no browser execution.
+  const sameRuntime = createFakeRuntime();
+  const round2Same = await runA4(
+    pipeline,
+    {
+      previousExecutionFile: round1File,
+      runtime: sameRuntime.runtime,
+      allowCaution: true,
+      approvals: approvalsFor(allCases)
+    },
+    { artifactsDir: path.join(pipeline.workspaceDir, "exec-round2-same"), round: 2 }
+  );
+  assert.equal(round2Same.result.status, "completed");
+  assert.equal(round2Same.summary.counts.reused, allCases.length);
+  assert.equal(round2Same.summary.counts.executed, allCases.length);
+  assert.equal(sameRuntime.state.created, 0);
+  assert.ok(round2Same.summary.results.every((item) => item.reused === true && item.reusedFromRound === 1));
+  assert.ok(round2Same.summary.warnings.some((item) => item.includes("caseVersion")));
+
+  // 2) Changed safe case step + changed caution case step: the safe case re-executes,
+  //    the changed caution case must not reuse the old result nor auto-execute with a stale approval.
+  const changedSafe = allCases.find(
+    (item) => item.risk === "safe" && item.steps.some((step) => step.action === "fill")
+  );
+  assert.ok(changedSafe, "expected a safe case with a fill step");
+  const changedCaution = allCases.find(
+    (item) => item.risk === "caution" && item.steps.some((step) => step.action === "fill")
+  );
+  assert.ok(changedCaution, "expected a caution case with a fill step");
+  const mutateFill = (item: TestCase, value: string): TestCase => ({
+    ...item,
+    steps: item.steps.map((step) => (step.action === "fill" ? { ...step, value } : step))
+  });
+  const changedCases = allCases.map((item) => {
+    if (item.id === changedSafe.id) return mutateFill(item, "autoqa_changed_safe");
+    if (item.id === changedCaution.id) return mutateFill(item, "autoqa_changed_caution");
+    return item;
+  });
+  const changedCasesFile = await writeJson(path.join(dir, "changed-cases.json"), {
+    ...pipeline.cases,
+    cases: changedCases
+  });
+  const changedRuntime = createFakeRuntime();
+  const changedRun = await runA4(
+    pipeline,
+    {
+      casesFile: changedCasesFile,
+      previousExecutionFile: round1File,
+      runtime: changedRuntime.runtime,
+      allowCaution: true,
+      approvals: approvalsFor(allCases)
+    },
+    { artifactsDir: path.join(pipeline.workspaceDir, "exec-round2-changed"), round: 2 }
+  );
+  assert.equal(changedRun.result.status, "blocked");
+  assert.equal(changedRun.result.nextAction, "approval_required");
+  assert.deepEqual(changedRun.summary.requiresApproval, [changedCaution.id]);
+  assert.equal(changedRuntime.state.created, 1, "only the changed safe case should be executed");
+  const safeRecord = changedRun.summary.results.find((item) => item.caseId === changedSafe.id);
+  assert.equal(safeRecord?.reused, undefined);
+  assert.notEqual(safeRecord?.caseVersion, versions.get(changedSafe.id));
+  const cautionRecord = changedRun.summary.results.find((item) => item.caseId === changedCaution.id);
+  assert.equal(cautionRecord?.blockedByApproval, true);
+  assert.equal(cautionRecord?.reused, undefined);
+  assert.ok(changedRun.summary.warnings.some((item) => item.includes(`用例 ${changedSafe.id} 内容已变化`)));
+  assert.ok(changedRun.summary.warnings.some((item) => item.includes(`用例 ${changedCaution.id} 内容已变化`)));
+  assert.ok(changedRun.summary.warnings.some((item) => item.includes("重新审批")));
+  assert.ok(
+    changedRun.summary.results
+      .filter((item) => item.caseId !== changedSafe.id && item.caseId !== changedCaution.id)
+      .every((item) => item.reused === true)
+  );
+
+  // 3) Fresh approval recorded after the re-approval request lets the changed risky case run.
+  const approvedAt = new Date(Date.parse(cautionRecord?.finishedAt ?? new Date().toISOString()) + 1000).toISOString();
+  const reapproved = await runA4(
+    pipeline,
+    {
+      casesFile: changedCasesFile,
+      previousExecutionFile: round1File,
+      runtime: createFakeRuntime().runtime,
+      allowCaution: true,
+      approvals: approvalsFor(allCases).map((item) => ({ ...item, approvedAt }))
+    },
+    { artifactsDir: changedRun.artifactsDir, round: 2 }
+  );
+  assert.equal(reapproved.result.status, "completed");
+  assert.deepEqual(reapproved.summary.requiresApproval, []);
+  assert.equal(reapproved.summary.counts.reused, allCases.length - 1);
+  const executedCaution = reapproved.summary.results.find((item) => item.caseId === changedCaution.id);
+  assert.equal(executedCaution?.reused, undefined);
+  assert.equal(executedCaution?.status, "passed");
+  assert.notEqual(executedCaution?.caseVersion, versions.get(changedCaution.id));
+});
+
+test("A4 never reuses legacy summaries whose records have no caseVersion", async () => {
+  const dir = await makeTempDir("autoqa-a4-legacy-");
+  const pipeline = await prepareDesignPipeline("demo", dir);
+  const safeCases = pipeline.cases.cases.filter((item) => item.risk === "safe");
+  assert.ok(safeCases.length > 0);
+  const safeCasesFile = await writeJson(path.join(dir, "safe-cases.json"), { ...pipeline.cases, cases: safeCases });
+  const round1 = await runA4(
+    pipeline,
+    { casesFile: safeCasesFile, runtime: createFakeRuntime().runtime },
+    { artifactsDir: path.join(pipeline.workspaceDir, "legacy-round1") }
+  );
+  const legacySummary = {
+    ...round1.summary,
+    results: round1.summary.results.map(({ caseVersion: _omit, ...rest }) => rest)
+  };
+  const legacyFile = await writeJson(path.join(pipeline.workspaceDir, "legacy-summary.json"), legacySummary);
+  const runtime = createFakeRuntime();
+  const round2 = await runA4(
+    pipeline,
+    { casesFile: safeCasesFile, previousExecutionFile: legacyFile, runtime: runtime.runtime },
+    { artifactsDir: path.join(pipeline.workspaceDir, "legacy-round2"), round: 2 }
+  );
+  assert.equal(round2.result.status, "completed");
+  assert.equal(round2.summary.counts.reused, 0);
+  assert.equal(runtime.state.created, safeCases.length);
+  assert.ok(round2.summary.results.every((item) => item.reused === undefined));
+  assert.ok(round2.summary.warnings.some((item) => item.includes("内容已变化") && item.includes("缺失")));
+});
+
 // ---------------------------------------------------------------------------
 // A5 Quality Assessment Agent
 // ---------------------------------------------------------------------------

@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { TestCase, TestResult } from "../../core/types.js";
+import { computeCaseVersion } from "../../core/case-version.js";
 import { validateTestCase } from "../../core/schema.js";
 import { createBlockedResult, evaluateCasePreconditions, runCase } from "../../core/runner.js";
 import type { RiskApproval } from "../../policies/risk-policy.js";
@@ -51,6 +52,7 @@ function buildRecord(
 ): ExecutionCaseResultRecord {
   const record: ExecutionCaseResultRecord = {
     caseId: testCase.id,
+    caseVersion: computeCaseVersion(testCase),
     title: testCase.title,
     priority: testCase.priority,
     risk: testCase.risk,
@@ -85,6 +87,7 @@ function blockedRecord(
 ): ExecutionCaseResultRecord {
   const record: ExecutionCaseResultRecord = {
     caseId: testCase.id,
+    caseVersion: computeCaseVersion(testCase),
     title: testCase.title,
     priority: testCase.priority,
     risk: testCase.risk,
@@ -123,7 +126,8 @@ export async function executeTestCases(
   const unknowns: string[] = [];
   const approvalMap = toApprovalMap(input.approvals);
 
-  // Reuse results from previous rounds (case identity = caseId + title + steps hash).
+  // Reuse results from previous rounds only when the case content is unchanged
+  // (identity = caseId + caseVersion content hash).
   const previousRecords = new Map<string, ExecutionCaseResultRecord>();
   if (input.previousExecutionFile) {
     const previous = await readPreviousSummary(input.previousExecutionFile);
@@ -133,7 +137,7 @@ export async function executeTestCases(
         if (!previousRecords.has(record.caseId)) previousRecords.set(record.caseId, record);
       }
       if (previous.results.length > 0) {
-        warnings.push(`已从上一轮执行结果复用可确定的记录（按 caseId 去重，不自动重复执行已执行用例）`);
+        warnings.push(`已读取上一轮执行记录：仅复用 caseId 与用例内容哈希（caseVersion）均一致的记录，不自动重复执行已执行用例`);
       }
     }
   }
@@ -141,9 +145,11 @@ export async function executeTestCases(
   // Reuse results already present in the current round summary (resume).
   const currentSummaryPath = path.join(context.artifactsDir, "execution-summary.json");
   const currentRecords = new Map<string, ExecutionCaseResultRecord>();
+  const currentAll: ExecutionCaseResultRecord[] = [];
   const existing = await readPreviousSummary(currentSummaryPath, true);
   if (existing) {
     for (const record of existing.results) {
+      currentAll.push(record);
       if (record.status === "blocked" && record.blockedByApproval) continue;
       currentRecords.set(record.caseId, record);
     }
@@ -179,8 +185,24 @@ export async function executeTestCases(
       continue;
     }
 
-    // 2. Previous round / current round reuse (runId dedupe).
-    const reusable = previousRecords.get(testCase.id) ?? currentRecords.get(testCase.id);
+    // 2. Previous round / current round reuse: identity = caseId + case content hash.
+    const caseVersion = computeCaseVersion(testCase);
+    const previousRecord = previousRecords.get(testCase.id);
+    const currentRecord = currentRecords.get(testCase.id);
+    const reusable =
+      previousRecord !== undefined && previousRecord.caseVersion === caseVersion
+        ? previousRecord
+        : currentRecord !== undefined && currentRecord.caseVersion === caseVersion
+          ? currentRecord
+          : undefined;
+    const contentChanged =
+      (previousRecord !== undefined && previousRecord.caseVersion !== caseVersion) ||
+      (currentRecord !== undefined && currentRecord.caseVersion !== caseVersion);
+    if (contentChanged) {
+      warnings.push(
+        `用例 ${testCase.id} 内容已变化（旧版本 ${previousRecord?.caseVersion ?? currentRecord?.caseVersion ?? "缺失"} → 当前 ${caseVersion}），不复用旧执行结果`
+      );
+    }
     if (reusable) {
       const reused: ExecutionCaseResultRecord = { ...reusable, reused: true };
       if (previousRecords.has(testCase.id) && reusable.runId !== runId) reused.reusedFromRound = context.round - 1;
@@ -191,7 +213,24 @@ export async function executeTestCases(
     }
 
     // 3. Preflight: risk policy + secrets (shared with runner).
+    // A changed caution/destructive case must be re-approved after the change:
+    // a stale approval from before the content change is never reused.
     const approval = approvalMap.get(testCase.id);
+    const approvalRecord = input.approvals?.find((item) => item.caseId === testCase.id);
+    const reapprovalRequest = currentAll.find(
+      (record) =>
+        record.caseId === testCase.id &&
+        record.caseVersion === caseVersion &&
+        record.blockedByApproval === true
+    );
+    const reapprovalFresh =
+      approval !== undefined &&
+      reapprovalRequest !== undefined &&
+      approvalRecord?.approvedAt !== undefined &&
+      reapprovalRequest.finishedAt !== undefined &&
+      Date.parse(approvalRecord.approvedAt) >= Date.parse(reapprovalRequest.finishedAt);
+    const staleDangerousApproval = contentChanged && testCase.risk !== "safe" && !reapprovalFresh;
+    const effectiveApproval = staleDangerousApproval ? undefined : approval;
     const preflightOptions: {
       env?: Record<string, string | undefined>;
       allowCaution?: boolean;
@@ -201,7 +240,7 @@ export async function executeTestCases(
     if (input.env !== undefined) preflightOptions.env = input.env;
     if (input.allowCaution !== undefined) preflightOptions.allowCaution = input.allowCaution;
     if (input.allowDestructive !== undefined) preflightOptions.allowDestructive = input.allowDestructive;
-    if (approval !== undefined) preflightOptions.approval = approval;
+    if (effectiveApproval !== undefined) preflightOptions.approval = effectiveApproval;
     const preflight = evaluateCasePreconditions(testCase, preflightOptions);
     if (!preflight.allowed) {
       const optedIn =
@@ -211,7 +250,7 @@ export async function executeTestCases(
         preflight.stage === "risk" &&
         (testCase.risk === "caution" || testCase.risk === "destructive") &&
         optedIn &&
-        approval === undefined;
+        effectiveApproval === undefined;
       if (approvalNeeded) {
         requiresApproval.push(testCase.id);
         const blocked = createBlockedResult(testCase, preflight.riskDecision, preflight.reason, context.now, undefined, {
@@ -222,7 +261,11 @@ export async function executeTestCases(
         record.blockedByApproval = true;
         record.blockedStage = "risk";
         records.push(record);
-        warnings.push(`用例 ${testCase.id} 风险等级为 ${testCase.risk}，缺少审批，已阻止执行并等待审批`);
+        warnings.push(
+          staleDangerousApproval
+            ? `用例 ${testCase.id} 内容已变化（风险等级 ${testCase.risk}），旧审批不再适用，已阻止执行并等待重新审批`
+            : `用例 ${testCase.id} 风险等级为 ${testCase.risk}，缺少审批，已阻止执行并等待审批`
+        );
       } else {
         const blocked = createBlockedResult(testCase, preflight.riskDecision, preflight.reason, context.now, undefined, {
           runId
@@ -240,6 +283,7 @@ export async function executeTestCases(
     if (input.dryRun) {
       const dryRecord: ExecutionCaseResultRecord = {
         caseId: testCase.id,
+        caseVersion,
         title: testCase.title,
         priority: testCase.priority,
         risk: testCase.risk,
@@ -277,7 +321,7 @@ export async function executeTestCases(
     if (input.env !== undefined) runnerOptions.env = input.env;
     if (input.allowCaution !== undefined) runnerOptions.allowCaution = input.allowCaution;
     if (input.allowDestructive !== undefined) runnerOptions.allowDestructive = input.allowDestructive;
-    if (approval !== undefined) runnerOptions.approval = approval;
+    if (effectiveApproval !== undefined) runnerOptions.approval = effectiveApproval;
     if (context.signal !== undefined) runnerOptions.signal = context.signal;
     if (input.ignoreHTTPSErrors !== undefined) runnerOptions.ignoreHTTPSErrors = input.ignoreHTTPSErrors;
     if (input.maskSelectors !== undefined) runnerOptions.maskSelectors = input.maskSelectors;

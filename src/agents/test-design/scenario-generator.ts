@@ -5,6 +5,7 @@ import { normalizeText, padNumber, uniqueStrings } from "../base/text.js";
 import { decideAutomatable } from "./case-generator.js";
 import {
   featurePageMap,
+  featureText,
   findDownload,
   findInput,
   findPrimaryButton,
@@ -221,16 +222,20 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
     const page = featurePages.get(feature.featureId);
     const matched = matchFeatureToPage(requirement, feature, exploration.pages);
     const caps = matchedSecurityCapabilities(requirement, feature, page);
-    const inputElement = findInput(page, feature.name);
-    const button = findPrimaryButton(page, feature.name);
+    const inputElement = findInput(page, featureText(requirement, feature));
+    const button = findPrimaryButton(page, featureText(requirement, feature));
     const uploadElement = findUpload(page);
     const downloadElement = findDownload(page);
     const isUploadFeature = uploadElement !== undefined && caps.some((rule) => rule.capability === "upload");
     const isDownloadFeature = downloadElement !== undefined;
-    const featureInput = isUploadFeature || isDownloadFeature ? undefined : inputElement;
-    const featureButton = isUploadFeature || isDownloadFeature ? undefined : button;
+    const isDelete = isDeleteFeature(feature);
+    // Delete features share the page with other controls; never borrow another
+    // feature's input/button to fabricate exception/boundary scenarios for them.
+    const featureInput = isUploadFeature || isDownloadFeature || isDelete ? undefined : inputElement;
+    const featureButton = isUploadFeature || isDownloadFeature || isDelete ? undefined : button;
     const hasPermissionTrigger = feature.roles.length > 0 || caps.some((rule) => rule.capability === "permission");
     const pageLabel = page ? `页面 ${page.name}` : "未匹配页面";
+    const deleteExclusionReason = "删除类高风险功能默认不生成异常/边界输入自动场景，需单独审批与人工设计";
 
     // 1. functional (normal flow)
     addScenario({
@@ -269,9 +274,11 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
       addExclusion(
         feature.featureId,
         "exception",
-        isUploadFeature
-          ? knowledge.boundary.exclusions.uploadOnly ?? knowledge.boundary.exclusions.noInput ?? "不涉及文本输入"
-          : knowledge.boundary.exclusions.noInput ?? "该功能不涉及文本输入，异常输入场景不适用"
+        isDelete
+          ? deleteExclusionReason
+          : isUploadFeature
+            ? knowledge.boundary.exclusions.uploadOnly ?? knowledge.boundary.exclusions.noInput ?? "不涉及文本输入"
+            : knowledge.boundary.exclusions.noInput ?? "该功能不涉及文本输入，异常输入场景不适用"
       );
     }
 
@@ -297,9 +304,11 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
       addExclusion(
         feature.featureId,
         "boundary",
-        isUploadFeature
-          ? knowledge.boundary.exclusions.uploadOnly ?? knowledge.boundary.exclusions.noInput ?? "不涉及文本输入"
-          : knowledge.boundary.exclusions.noInput ?? "该功能不涉及文本输入，边界输入场景不适用"
+        isDelete
+          ? deleteExclusionReason
+          : isUploadFeature
+            ? knowledge.boundary.exclusions.uploadOnly ?? knowledge.boundary.exclusions.noInput ?? "不涉及文本输入"
+            : knowledge.boundary.exclusions.noInput ?? "该功能不涉及文本输入，边界输入场景不适用"
       );
     }
 
@@ -326,9 +335,10 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
       addExclusion(feature.featureId, "permission", "需求未声明角色/权限差异，页面未发现权限入口");
     }
 
-    // 5. security (triggered by page capability)
-    if (caps.length > 0) {
-      for (const capability of caps) {
+    // 5. security (triggered by page capability; permission templates belong to the permission dimension only)
+    const securityCaps = caps.filter((capability) => capability.capability !== "permission");
+    if (securityCaps.length > 0) {
+      for (const capability of securityCaps) {
         for (const template of capability.scenarios) {
           addScenario({
             feature,
@@ -346,6 +356,8 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
           });
         }
       }
+    } else if (hasPermissionTrigger) {
+      addExclusion(feature.featureId, "security", "角色权限/越权安全场景已在 permission 维度覆盖，避免重复场景");
     } else {
       addExclusion(feature.featureId, "security", "功能与页面未触发登录、权限、上传、下载、输入或数据操作等安全检查能力");
     }
