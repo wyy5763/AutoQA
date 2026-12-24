@@ -126,7 +126,7 @@ export interface CreateTaskResult {
 }
 
 export interface OrchestratorOptions {
-  /** Root directory for task workspaces. Default: <cwd>/artifacts/test-ai */
+  /** Root directory for task workspaces. Default: <cwd>/reports/_runs/test-ai */
   workspaceRoot?: string;
   /** Injected Ego runtime (the orchestrator never launches a browser on its own). */
   runtime?: EgoRuntimeAdapter;

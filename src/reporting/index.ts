@@ -1,6 +1,13 @@
 export { renderHtmlReport } from "./html-report.js";
 export type { HtmlReportOptions } from "./html-report.js";
 export {
+  DEFAULT_TEST_AI_WORKSPACE,
+  REPORTS_RUNS_DIR,
+  createRunLayout,
+  ensureRunLayout
+} from "./run-layout.js";
+export type { CreateRunLayoutOptions, RunLayout, RunLayoutDir } from "./run-layout.js";
+export {
   FileLockTimeoutError,
   isProcessAlive,
   withFileLock,

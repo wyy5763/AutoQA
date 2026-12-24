@@ -210,3 +210,14 @@ npm test
 | Prompt 工程 | A5/A6 Prompt 增加截断声明与“确定性结论/指标/门禁/建议由系统给出，不得改写或弱化”；A5/A6 `PROMPT_VERSION="p7.2-1"` 经 `AIAssist` 写入 `ai-suggestion.note`（`promptVersion=...`）；`tests/p7.2-agent-engineering.test.ts` 校验 `docs/p7-agent-prompts.md` 与代码导出 Prompt 完全一致；DSL 版本文案统一引用 `src/knowledge/dsl-capabilities.ts` |
 | 文档 | 更新 `docs/p7-agent-protocol.md`、`docs/p7-agent-architecture.md`、`docs/p7-agent-prompts.md`、`docs/p7-acceptance.md`、`README.md` |
 | 未包含（留待后续阶段） | `workflow-state.schema.json` 的 `stats/inputs` 字段已显式声明（`WorkflowStats` 类型）；`environmentKind/requiredEnvVars/accounts` 预检与生产阻断、DSL v0.5 能力、真实授权项目 12 步验收按 P7.2-2/P7.2-3/P7.2-4 执行 |
+
+## 输出目录规范与历史归档（2026-12-24）
+
+| 检查项 | 结果 |
+| --- | --- |
+| 目录约定 | 交付物：`reports/<日期>-<功能>-第N轮/`（A6 报告工作区，含 `01`–`06` 文档、`测试报告.html`、`meta.json`、`证据/`）；过程数据：`reports/_runs/<runId>/{workspace,inputs,probes,logs}/`（`runId = <日期>_<时分秒>_<脚本名>`，同秒重复自动追加 `-2`/`-3`）；两者均在 `.gitignore` 的 `reports/` 下，不入库 |
+| 新增模块 | `src/reporting/run-layout.ts`：`createRunLayout()`（按 `reportsRoot/_runs/<runId>` 分配不覆盖的运行目录，含 workSpace/inputs/probes/logs 路径）、`ensureRunLayout()`、`REPORTS_RUNS_DIR`、`DEFAULT_TEST_AI_WORKSPACE`；`src/reporting/index.ts` 导出 |
+| 脚本改造 | `examples/p7.1-e2e.ts`（过程数据进 `reports/_runs/<runId>/`，交付轮次仍在 `reports/<日期>-<功能>-第N轮/`）、`p7-smoke.ts` / `p7-live-smoke.ts`（workspace/inputs/run 报告工作区全部在 `reports/_runs/<runId>/`）、`p1/p3/p4/p5/p53-smoke.ts`、`p531-real-audit.ts`、`explorer-smoke.ts`、`ai-provider.ts` 均不再硬编码写入 `artifacts/<名字>` |
+| CLI/默认工作区 | `autoqa test-ai` 与 `AgentOrchestrator` 默认 workspace 改为 `reports/_runs/test-ai`（README/架构文档/`TEST_AI_USAGE` 同步） |
+| 历史归档 | `artifacts/` 根下 34 项历史产物（P1–P5 冒烟、真实环境探索截图/产物、探针脚本与日志、旧 `runs/`）已移动到 `artifacts/_archive/2026-12-24/`（仅移动，未删除）；空目录 `reports/p7.1-e2e/` 已移除；`reports/` 中真实/验收轮次交付物保持原样 |
+| 验证 | `npm run typecheck` 通过；`npm test` **239/239 通过**（新增 `tests/report-run-layout.test.ts` 2 项）；`npm run smoke:p7` 成功，产物写入 `reports/_runs/<runId>/workspace/...` 与 `reports/_runs/<runId>/report-workspace/...` |

@@ -21,6 +21,7 @@ import type {
   FeatureMapInput
 } from "../src/coverage/index.js";
 import { startExplorerFixtureServer } from "./explorer-site/serve.js";
+import { createRunLayout } from "../src/reporting/run-layout.js";
 
 /**
  * P5.3 acceptance smoke:
@@ -34,7 +35,7 @@ async function main(): Promise<void> {
   console.log(`Ego: ${info.installed ? `ego-browser ${info.version ?? "unknown"}` : "not installed"}`);
   const fixture = await startExplorerFixtureServer();
   const runtime = await EgoLiveRuntime.create({ runtimeVersion: info.version ?? "unknown" });
-  const outDir = path.resolve(process.cwd(), "artifacts", "p53-smoke");
+  const outDir = createRunLayout({ name: "p53-smoke" }).runRoot;
   let exitCode = 0;
   try {
     await mkdir(outDir, { recursive: true });

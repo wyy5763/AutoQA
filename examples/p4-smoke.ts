@@ -4,6 +4,7 @@ import type { TestCase } from "../src/core/types.js";
 import { EgoLiveRuntime } from "../src/ego/live-adapter.js";
 import { inspectEgoRuntime } from "../src/ego/runtime-info.js";
 import { FileResultStore } from "../src/storage/run-store.js";
+import { createRunLayout, ensureRunLayout } from "../src/reporting/run-layout.js";
 import { startP4FixtureServer } from "./p4-smoke/serve.js";
 
 /**
@@ -16,7 +17,9 @@ async function main(): Promise<void> {
   console.log(`Ego: ${info.installed ? `ego-browser ${info.version ?? "unknown"}` : "not installed"}`);
   const fixture = await startP4FixtureServer();
   const runtime = await EgoLiveRuntime.create({ runtimeVersion: info.version ?? "unknown" });
-  const evidenceDir = path.resolve(process.cwd(), "artifacts", "p4-smoke");
+  const layout = createRunLayout({ name: "p4-smoke" });
+  await ensureRunLayout(layout);
+  const evidenceDir = layout.runRoot;
 
   const testCase: TestCase = {
     id: "P4-SMOKE-001",
@@ -41,7 +44,7 @@ async function main(): Promise<void> {
   let exitCode = 0;
   try {
     const result = await runCase(testCase, { runtime, baseUrl: fixture.baseUrl, evidenceDir });
-    const saved = await new FileResultStore(path.resolve(process.cwd(), "artifacts", "runs")).save(result);
+    const saved = await new FileResultStore(path.join(layout.runRoot, "runs")).save(result);
     const events = result.events ?? [];
     const counts: Record<string, number> = {};
     for (const event of events) counts[event.type] = (counts[event.type] ?? 0) + 1;

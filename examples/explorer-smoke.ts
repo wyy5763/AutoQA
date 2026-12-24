@@ -3,6 +3,7 @@ import { EgoLiveRuntime } from "../src/ego/live-adapter.js";
 import { inspectEgoRuntime } from "../src/ego/runtime-info.js";
 import { exploreSite } from "../src/explorer/explorer.js";
 import { startExplorerFixtureServer } from "./explorer-site/serve.js";
+import { createRunLayout, ensureRunLayout } from "../src/reporting/run-layout.js";
 
 /**
  * P2 acceptance smoke:
@@ -16,7 +17,9 @@ async function main(): Promise<void> {
   const fixture = await startExplorerFixtureServer();
   const runtime = await EgoLiveRuntime.create({ runtimeVersion: info.version ?? "unknown" });
   try {
-    const outPath = path.resolve(process.cwd(), "artifacts", "explorer", "feature-map.json");
+    const layout = createRunLayout({ name: "explorer-smoke" });
+    await ensureRunLayout(layout);
+    const outPath = path.join(layout.runRoot, "feature-map.json");
     const result = await exploreSite({
       runtime,
       startUrl: `${fixture.baseUrl}/index.html`,
@@ -29,7 +32,7 @@ async function main(): Promise<void> {
       waitMs: 400,
       timeoutMs: 15_000,
       outPath,
-      snapshotDir: path.resolve(process.cwd(), "artifacts", "explorer", "snapshots")
+      snapshotDir: path.join(layout.runRoot, "snapshots")
     });
     const map = result.featureMap;
     const byType: Record<string, number> = {};

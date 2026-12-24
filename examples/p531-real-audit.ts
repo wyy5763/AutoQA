@@ -9,6 +9,7 @@ import {
   resolveRealAuditReportDir,
   runRealProjectAudit
 } from "../src/coverage/index.js";
+import { createRunLayout } from "../src/reporting/run-layout.js";
 
 /**
  * Real-project coverage audit entry point (P5.3.2).
@@ -47,7 +48,7 @@ async function main(): Promise<void> {
     }
     throw cause;
   }
-  const outDir = path.resolve(process.cwd(), "artifacts", "p531-real");
+  const outDir = createRunLayout({ name: "p531-real-audit" }).runRoot;
   await mkdir(outDir, { recursive: true });
   const jsonPath = path.join(outDir, "audit.json");
   const mdPath = path.join(outDir, "audit.md");

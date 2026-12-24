@@ -9,6 +9,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { EgoPageAdapter, EgoRuntimeAdapter, EgoTaskSpaceAdapter } from "../src/ego/contracts.js";
 import { AgentOrchestrator } from "../src/orchestrator/index.js";
+import { createRunLayout } from "../src/reporting/run-layout.js";
 import { startExplorerFixtureServer } from "./explorer-site/serve.js";
 
 function createSmokePage(): EgoPageAdapter {
@@ -108,14 +109,15 @@ const REQUIREMENT_TEXT = `# 任务管理
 `;
 
 async function main(): Promise<void> {
-  const outputRoot = path.resolve("artifacts", "p7-smoke");
-  const workspaceRoot = path.join(outputRoot, "workspace");
-  const reportsRoot = path.join(outputRoot, "reports");
+  const layout = createRunLayout({ name: "p7-smoke" });
+  const outputRoot = layout.runRoot;
+  const workspaceRoot = layout.workspaceRoot;
+  const reportsRoot = path.join(outputRoot, "report-workspace");
   const fixture = await startExplorerFixtureServer();
   try {
     const projectId = "p7-smoke-demo";
     const taskId = `p7-smoke-${Date.now()}`;
-    const inputDir = path.join(outputRoot, "inputs");
+    const inputDir = layout.inputsDir;
     await mkdir(inputDir, { recursive: true });
     const requirementFile = path.join(inputDir, "requirement.md");
     await writeFile(requirementFile, REQUIREMENT_TEXT, "utf8");
@@ -161,7 +163,8 @@ async function main(): Promise<void> {
     for (const name of ["test-report.json", "test-report.md", "test-report.html", "defects.md", "coverage-analysis.json", "unexecuted.json"]) {
       console.log(`  - ${path.join(roundDir, name)}`);
     }
-    console.log(`[p7-smoke] reports round dir: ${path.join(reportsRoot, "任务管理-P7冒烟")}`);
+    console.log(`[p7-smoke] run directory: ${outputRoot}`);
+    console.log(`[p7-smoke] reports round dir under: ${reportsRoot}`);
     if (state.status !== "COMPLETED") {
       process.exitCode = 1;
     }

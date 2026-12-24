@@ -18,9 +18,10 @@ import {
 } from "../src/ai/index.js";
 import { getSchemaValidator } from "../src/agents/base/schema-validator.js";
 import type { TraceabilityEntry } from "../src/agents/base/types.js";
+import { createRunLayout } from "../src/reporting/run-layout.js";
 
 async function main(): Promise<void> {
-  const outDir = path.resolve("artifacts", "ai-provider-demo");
+  const outDir = createRunLayout({ name: "ai-provider-demo" }).runRoot;
   await mkdir(outDir, { recursive: true });
 
   // 1. Mock provider: first response invalid JSON, second valid -> repair works.

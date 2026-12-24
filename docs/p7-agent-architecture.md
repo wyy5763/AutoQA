@@ -128,7 +128,7 @@ REQUIREMENT_ANALYSIS → PAGE_EXPLORATION → TEST_DESIGN → DESIGN_GATE
 
 - `projectId/taskId/round/stage` 贯穿所有产物与 Agent 上下文；Agent 输入会校验 `projectId` 一致（项目数据隔离）。
 - `taskId` 在同项目内唯一；跨项目查找同一 `taskId` 会返回 `TASK_AMBIGUOUS`，必须指定 `projectId`。
-- 默认 workspace 为 `artifacts/test-ai`（`.gitignore` 忽略），测试产物/真实环境信息不入库。
+- 默认 workspace 为 `reports/_runs/test-ai`（`.gitignore` 忽略）；每次冒烟/验收脚本运行使用 `reports/_runs/<runId>/`（`workspace/`、`inputs/`、`probes/`、`logs/`），人类可读的轮次交付物在 `reports/<date>-<feature>-第N轮/`，两者都不入库。
 
 ## 5. AI 接入层（`src/ai/`）
 

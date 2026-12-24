@@ -11,6 +11,7 @@ import {
 } from "../src/coverage/index.js";
 import type { CoverageCase, CoverageRequirement } from "../src/coverage/index.js";
 import { startExplorerFixtureServer } from "./explorer-site/serve.js";
+import { createRunLayout } from "../src/reporting/run-layout.js";
 
 /**
  * P5 acceptance smoke:
@@ -23,7 +24,7 @@ async function main(): Promise<void> {
   console.log(`Ego: ${info.installed ? `ego-browser ${info.version ?? "unknown"}` : "not installed"}`);
   const fixture = await startExplorerFixtureServer();
   const runtime = await EgoLiveRuntime.create({ runtimeVersion: info.version ?? "unknown" });
-  const outDir = path.resolve(process.cwd(), "artifacts", "p5-smoke");
+  const outDir = createRunLayout({ name: "p5-smoke" }).runRoot;
   try {
     await mkdir(outDir, { recursive: true });
     const featureMapPath = path.join(outDir, "feature-map.json");

@@ -7,8 +7,10 @@
  * loop and the report workspace, then runs harmless probes for preset defects
  * that DSL v0.4 cannot automate and writes an acceptance summary.
  *
- * Outputs: artifacts/p7.1-e2e/ (workspace + acceptance summary) and reports/
- * (A6 report workspace). Both directories are gitignored and never committed.
+ * Outputs:
+ * - reports/_runs/<runId>/ (workspace, inputs, probes, acceptance summary)
+ * - reports/<date>-<feature>-第N轮/ (A6 report workspace)
+ * Both are under the gitignored reports/ tree and never committed.
  *
  * Usage: npm run smoke:p71
  */
@@ -17,6 +19,7 @@ import path from "node:path";
 import { EgoLiveRuntime } from "../src/ego/live-adapter.js";
 import { inspectEgoRuntime } from "../src/ego/runtime-info.js";
 import { AgentOrchestrator } from "../src/orchestrator/index.js";
+import { createRunLayout } from "../src/reporting/run-layout.js";
 import type { WorkflowState } from "../src/orchestrator/types.js";
 import type { ExploreStageOptions } from "../src/agents/page-exploration/types.js";
 import type {
@@ -324,11 +327,13 @@ async function main(): Promise<void> {
   }
   console.log(`[p7.1-e2e] Ego: ego-browser ${info.version ?? "unknown"}`);
 
-  const outputRoot = path.resolve("artifacts", "p7.1-e2e");
-  const workspaceRoot = path.join(outputRoot, "workspace");
-  const reportsRoot = path.resolve("reports");
-  const inputDir = path.join(outputRoot, "inputs");
+  const layout = createRunLayout({ name: "p7.1-e2e" });
+  const outputRoot = layout.runRoot;
+  const workspaceRoot = layout.workspaceRoot;
+  const reportsRoot = layout.reportsRoot;
+  const inputDir = layout.inputsDir;
   await mkdir(inputDir, { recursive: true });
+  await mkdir(layout.probesDir, { recursive: true });
   const requirementFile = path.join(inputDir, "requirement.md");
   await writeFile(requirementFile, REQUIREMENT_TEXT, "utf8");
 
@@ -338,8 +343,7 @@ async function main(): Promise<void> {
   const runtime = await EgoLiveRuntime.create({ runtimeVersion: info.version ?? "unknown" });
   const runLog: Array<Record<string, unknown>> = [];
   const approvals: ExecutionApproval[] = [];
-  const probeOutputRoot = path.join(outputRoot, "probes");
-  await mkdir(probeOutputRoot, { recursive: true });
+  const probeOutputRoot = layout.probesDir;
 
   try {
     const projectId = "p7.1-e2e";

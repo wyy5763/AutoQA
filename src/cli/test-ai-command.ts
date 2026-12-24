@@ -5,6 +5,7 @@ import { createAIProviderFromEnv } from "../ai/provider.js";
 import type { AIProvider } from "../ai/types.js";
 import { EgoLiveRuntime } from "../ego/live-adapter.js";
 import { AgentOrchestrator, OrchestratorError } from "../orchestrator/index.js";
+import { DEFAULT_TEST_AI_WORKSPACE } from "../reporting/run-layout.js";
 import type {
   CreateTaskOptions,
   StageName,
@@ -28,7 +29,7 @@ Stages (staged mode, run in order):
   -> TEST_EXECUTION -> QUALITY_ASSESSMENT -> TEST_REPORT
 
 Common options:
-  --workspace <dir>          Task workspace root (default artifacts/test-ai; ignored by git)
+  --workspace <dir>          Task workspace root (default reports/_runs/test-ai; ignored by git)
   --project <id>             Project id (data isolation; required for init)
   --task <id>                Task id (init: optional deterministic id; run/stage/status: required)
   --ai <none|mock|openai-compatible|openai>  AI provider mode (default: env AUTOQA_AI_PROVIDER or none)
@@ -195,7 +196,7 @@ function buildProvider(values: ParsedValues): AIProvider | undefined {
 }
 
 function buildOrchestrator(values: ParsedValues): { orchestrator: AgentOrchestrator; workspaceRoot: string } {
-  const workspaceRoot = path.resolve(typeof values.workspace === "string" ? values.workspace : path.join("artifacts", "test-ai"));
+  const workspaceRoot = path.resolve(typeof values.workspace === "string" ? values.workspace : DEFAULT_TEST_AI_WORKSPACE);
   const provider = buildProvider(values);
   const orchestrator = new AgentOrchestrator({
     workspaceRoot,

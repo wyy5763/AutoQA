@@ -308,6 +308,11 @@ npm run smoke:p7-live
 # (7 stages + approval + retest round + preset defects + data cleanup; non-production)
 npm run smoke:p71
 
+# Output layout (all under the git-ignored reports/ tree):
+#   reports/<date>-<feature>-第N轮/     human-facing deliverable round (A6 report workspace)
+#   reports/_runs/<runId>/              per-run raw data: workspace/, inputs/, probes/, logs/, acceptance summaries
+# Historical runs archived under artifacts/_archive/ are local-only and never committed.
+
 # P7 AI layer demo (mock/scripted provider; no real API key required)
 npm run example:ai-provider
 ```
@@ -333,7 +338,7 @@ npm run cli -- test-ai cancel --project p7-demo --task T-001
 npm run cli -- test-ai report --project p7-demo --task T-001
 ```
 
-- **Options**: `--workspace <dir>` (default `artifacts/test-ai`), `--reports-root <dir>` (default `reports`), `--base-url`, `--allow-caution`, `--allow-destructive`, `--approval-id`, `--approved-by`, `--max-cases`, `--max-retest-rounds`, `--max-ai-calls`, `--max-stages`, `--budgets <file>`, `--json`.
+- **Options**: `--workspace <dir>` (default `reports/_runs/test-ai`), `--reports-root <dir>` (default `reports`), `--base-url`, `--allow-caution`, `--allow-destructive`, `--approval-id`, `--approved-by`, `--max-cases`, `--max-retest-rounds`, `--max-ai-calls`, `--max-stages`, `--budgets <file>`, `--json`.
 - **Exit codes**: `0` COMPLETED/RUNNING/CREATED/RETEST_REQUIRED, `2` BLOCKED/FAILED, `3` WAITING_APPROVAL, `4` NEEDS_INPUT, `5` CANCELLED, `1` argument/config/task errors.
 - **Task layout**: `<workspace>/<projectId>/<taskId>/{workflow-state.json, events.jsonl, agent-tasks/, agent-results/, round-N/...}`. Task artifacts, `artifacts/` and `reports/` are git-ignored and never committed.
 - **AI configuration** (all optional; environment variables only, never stored in cases/results/state): `AUTOQA_AI_PROVIDER=none|mock|openai-compatible|openai` (default `none`), `AUTOQA_AI_API_KEY`, `AUTOQA_AI_MODEL`, `AUTOQA_AI_BASE_URL`, `AUTOQA_AI_TIMEOUT_MS`, `AUTOQA_AI_MAX_RETRIES`. Without AI, the workflow still runs fully deterministically; AI only contributes advisory structured suggestions.

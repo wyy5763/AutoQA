@@ -17,6 +17,7 @@ import type {
   TraceabilityEntry
 } from "../agents/base/types.js";
 import { uniqueStrings } from "../agents/base/text.js";
+import { DEFAULT_TEST_AI_WORKSPACE } from "../reporting/run-layout.js";
 import type { PageExplorationAgentInput } from "../agents/page-exploration/types.js";
 import type { ExploreStageOptions } from "../agents/page-exploration/types.js";
 import type { QualityAssessment, QualityAssessmentAgentInput } from "../agents/quality-assessment/types.js";
@@ -111,7 +112,7 @@ export class AgentOrchestrator {
   constructor(options: OrchestratorOptions = {}) {
     this.options = options;
     this.now = options.now ?? (() => new Date());
-    this.workspaceRoot = path.resolve(options.workspaceRoot ?? path.join("artifacts", "test-ai"));
+    this.workspaceRoot = path.resolve(options.workspaceRoot ?? DEFAULT_TEST_AI_WORKSPACE);
     const budgets: WorkflowBudgets = mergeBudgets(knowledgeDefaultBudgets(), options.budgets);
     this.taskManager = new TaskManager(this.workspaceRoot, budgets, this.now);
     this.registry = new AgentRegistry();

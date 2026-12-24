@@ -4,6 +4,7 @@ import type { TestCase } from "../src/core/types.js";
 import { EgoLiveRuntime } from "../src/ego/live-adapter.js";
 import { inspectEgoRuntime } from "../src/ego/runtime-info.js";
 import { FileResultStore } from "../src/storage/run-store.js";
+import { createRunLayout, ensureRunLayout } from "../src/reporting/run-layout.js";
 import { startP3FixtureServer } from "./p3-smoke/serve.js";
 
 /**
@@ -18,7 +19,9 @@ async function main(): Promise<void> {
   const fixture = await startP3FixtureServer();
   const runtime = await EgoLiveRuntime.create({ runtimeVersion: info.version ?? "unknown" });
   const uploadPath = path.resolve(process.cwd(), "examples", "p3-smoke", "sample-upload.txt");
-  const evidenceDir = path.resolve(process.cwd(), "artifacts", "p3-smoke");
+  const layout = createRunLayout({ name: "p3-smoke" });
+  await ensureRunLayout(layout);
+  const evidenceDir = layout.runRoot;
 
   const testCase: TestCase = {
     id: "P3-SMOKE-001",
@@ -64,7 +67,7 @@ async function main(): Promise<void> {
   let exitCode = 0;
   try {
     const result = await runCase(testCase, { runtime, baseUrl: fixture.baseUrl, evidenceDir });
-    const saved = await new FileResultStore(path.resolve(process.cwd(), "artifacts", "runs")).save(result);
+    const saved = await new FileResultStore(path.join(layout.runRoot, "runs")).save(result);
     console.log(`\nStatus: ${result.status} (${result.durationMs}ms)`);
     console.log(`Risk: ${result.riskDecision?.risk} allowed=${result.riskDecision?.allowed}`);
     console.log("Steps:");

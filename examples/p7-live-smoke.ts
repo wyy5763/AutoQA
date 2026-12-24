@@ -4,6 +4,8 @@
  * Page exploration uses Ego first, then TEST_EXECUTION drives the generated
  * Test DSL cases through src/core/runner.ts -> src/ego/live-adapter.ts.
  *
+ * Outputs: reports/_runs/<runId>/ (workspace, inputs, report-workspace).
+ *
  * Usage: npm run smoke:p7-live
  */
 import { mkdir, writeFile } from "node:fs/promises";
@@ -11,6 +13,7 @@ import path from "node:path";
 import { EgoLiveRuntime } from "../src/ego/live-adapter.js";
 import { inspectEgoRuntime } from "../src/ego/runtime-info.js";
 import { AgentOrchestrator } from "../src/orchestrator/index.js";
+import { createRunLayout } from "../src/reporting/run-layout.js";
 import { startExplorerFixtureServer } from "./explorer-site/serve.js";
 
 const REQUIREMENT_TEXT = `# 示例系统
@@ -29,10 +32,11 @@ async function main(): Promise<void> {
     return;
   }
   console.log(`[p7-live] Ego: ego-browser ${info.version ?? "unknown"}`);
-  const outputRoot = path.resolve("artifacts", "p7-live-smoke");
-  const workspaceRoot = path.join(outputRoot, "workspace");
-  const reportsRoot = path.join(outputRoot, "reports");
-  const inputDir = path.join(outputRoot, "inputs");
+  const layout = createRunLayout({ name: "p7-live-smoke" });
+  const outputRoot = layout.runRoot;
+  const workspaceRoot = layout.workspaceRoot;
+  const reportsRoot = path.join(outputRoot, "report-workspace");
+  const inputDir = layout.inputsDir;
   await mkdir(inputDir, { recursive: true });
   const requirementFile = path.join(inputDir, "requirement.md");
   await writeFile(requirementFile, REQUIREMENT_TEXT, "utf8");
@@ -78,6 +82,7 @@ async function main(): Promise<void> {
 
     const reportFile = path.join(created.taskDir, `round-${state.retestRounds + 1}`, "test-report", "test-report.json");
     console.log(`[p7-live] report: ${reportFile}`);
+    console.log(`[p7-live] run directory: ${outputRoot}`);
     if (state.status !== "COMPLETED") {
       process.exitCode = 1;
     }

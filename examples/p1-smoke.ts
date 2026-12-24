@@ -5,6 +5,7 @@ import { runCase } from "../src/core/runner.js";
 import type { TestCase } from "../src/core/types.js";
 import { EgoLiveRuntime } from "../src/ego/live-adapter.js";
 import { inspectEgoRuntime } from "../src/ego/runtime-info.js";
+import { createRunLayout, ensureRunLayout } from "../src/reporting/run-layout.js";
 
 /**
  * P1 acceptance smoke:
@@ -24,7 +25,9 @@ async function main(): Promise<void> {
     throw new Error("Failed to bind the local P1 fixture server");
   }
   const baseUrl = `http://127.0.0.1:${address.port}`;
-  const evidenceDir = path.resolve(process.cwd(), "artifacts", "p1-smoke");
+  const layout = createRunLayout({ name: "p1-smoke" });
+  await ensureRunLayout(layout);
+  const evidenceDir = layout.runRoot;
 
   const testCase: TestCase = {
     id: "P1-SMOKE-001",
