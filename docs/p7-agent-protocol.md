@@ -148,7 +148,7 @@ Orchestrator 在调用 Agent 前写入 `running` 任务，结束后写入带 `ou
 }
 ```
 
-- `test-cases.json`：`{ schemaVersion, projectId, round, generatedAt, cases: TestCase[], caseScenarioMap: { [caseId]: scenarioId } }`。每个 `TestCase` 必须通过 `validateTestCase()`（Test DSL v0.3）；不支持的场景必须 `automatable: false` + `unsupportedReason`，不得生成伪装可执行用例。
+- `test-cases.json`：`{ schemaVersion, projectId, round, generatedAt, cases: TestCase[], caseScenarioMap: { [caseId]: scenarioId } }`。每个 `TestCase` 必须通过 `validateTestCase()`（Test DSL v0.4，兼容 v0.3；A3 新用例带 `dslVersion: "0.4"`，非 UX 且仅含结构断言的用例带 `onlyStructuralAssertions` 标签）；不支持的场景必须 `automatable: false` + `unsupportedReason`，不得生成伪装可执行用例。
 - `test-design-coverage.json`：`{ schemaVersion, projectId, round, generatedAt, features: FeatureCoverageRow[], gate: { passed, blockers, disclosures }, stats }`；`stats` 含 `features/scenarios/automatableScenarios/nonAutomatableScenarios/cases/exclusions/missingCells/dimensionCoverage/requiredDimensionCoverageRate/scenarioAutomatableRate`。
 - `design-gaps.json`：`{ schemaVersion, projectId, round, generatedAt, gaps: DesignGap[], unsupportedCapabilities: UnsupportedCapability[] }`。
 - 设计门禁（`knowledge/workflow-rules/coverage-gate.json`）：每功能有正常场景、必需维度（functional/exception/boundary/permission/security/data_consistency）有场景或排除原因、写操作考虑持久化（P-CYCLE/R-CYCLE/D-CYCLE）、自动场景有可执行用例与明确断言、不支持场景有原因、排除原因非空。
@@ -319,4 +319,6 @@ Orchestrator 不信任 A3 存储的 `gate.passed`，在 `DESIGN_GATE` 阶段重�
 
 ## 5. Schema 清单
 
-`agent-task`、`agent-result`、`requirement-analysis`、`page-exploration`、`test-scenario`、`quality-assessment`、`workflow-state`、`retest-request`、`test-report`、`ai-requirement-analysis`、`ai-page-type-suggestion`、`ai-test-design`、`ai-quality-narrative`、`ai-report-narrative`，以及未改动的 `test-case.schema.json`（Test DSL v0.3）。所有校验通过 `getSchemaValidator()` / `validateAgainstSchema()`（`src/agents/base/schema-validator.ts`）使用 Ajv 执行。
+`agent-task`、`agent-result`、`requirement-analysis`、`page-exploration`、`test-scenario`、`quality-assessment`、`workflow-state`、`retest-request`、`test-report`、`ai-requirement-analysis`、`ai-page-type-suggestion`、`ai-test-design`、`ai-quality-narrative`、`ai-report-narrative`、未改动的 `test-case.schema.json`（Test DSL v0.3）与新增的 `test-case.v0.4.schema.json`（Test DSL v0.4）。所有校验通过 `getSchemaValidator()` / `validateAgainstSchema()`（`src/agents/base/schema-validator.ts`）使用 Ajv 执行。
+
+说明：`TestResult` 增加可选 `dslVersion: "0.3" | "0.4"`（仅在用例声明时写入，历史结果不受影响）；v0.4 断言的 `form-value`/`attribute` 通过固定内部 `page.evaluate` 函数读取，`network-status`/`response-field` 读取本次运行采集的 `TestEvent[]` 与内存响应体；响应体在结果持久化前被剥离，不进入 `result.json`/`events.json`。

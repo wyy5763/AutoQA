@@ -29,7 +29,7 @@
       "description": "输入特殊字符、首尾空格的文本，验证清洗、转义与校验提示",
       "applicability": "input",
       "automatable": false,
-      "unsupportedReason": "需要业务文案/数据清洗断言，DSL v0.3 暂不支持"
+      "unsupportedReason": "需要业务文案/数据清洗断言，DSL v0.4 暂不支持"
     }
   ],
   "exclusions": {

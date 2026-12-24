@@ -50,49 +50,49 @@ const CAPABILITY_RULES: CapabilityRule[] = [
   {
     capabilityId: "CAP-ACCOUNT-CONTEXT",
     description: "账号角色与会话上下文",
-    dslGap: "DSL v0.3 不支持多账号/多角色会话切换、未登录会话与专用 A/B 账号凭据变量注入",
+    dslGap: "DSL v0.4 不支持多账号/多角色会话切换、未登录会话与专用 A/B 账号凭据变量注入",
     suggestedExtension: "扩展账号/角色上下文与凭据占位符变量（${ACCOUNT_A_USER} 等，运行时从环境解析且不写入用例/日志）",
     matcher: /账号|会话|角色|凭据|未登录/
   },
   {
     capabilityId: "CAP-UPLOAD-ASSERTION",
     description: "上传文件类型/大小/名称安全校验断言",
-    dslGap: "DSL v0.3 不支持上传响应校验、文件类型/大小限制断言与服务端安全策略断言",
+    dslGap: "DSL v0.4 不支持上传响应校验、文件类型/大小限制断言与服务端安全策略断言",
     suggestedExtension: "扩展上传断言（文件类型/大小/名称限制、无害夹具文件声明）与响应状态断言",
     matcher: /上传/
   },
   {
     capabilityId: "CAP-DOWNLOAD-ASSERTION",
     description: "文件下载完成与授权校验",
-    dslGap: "DSL v0.3 不支持等待下载完成、下载文件校验与下载响应状态断言",
+    dslGap: "DSL v0.4 不支持等待下载完成、下载文件校验与下载授权断言",
     suggestedExtension: "扩展下载等待与下载内容/状态断言能力",
     matcher: /下载/
   },
   {
     capabilityId: "CAP-CONTENT-SECURITY-ASSERTION",
     description: "XSS/注入等内容安全断言",
-    dslGap: "DSL v0.3 仅支持 text/url/visible/not-visible/count 断言，不支持脚本执行检测、HTML 转义断言与错误信息安全断言",
+    dslGap: "DSL v0.4 支持 text/url/attribute/form-value/network-status/response-field 断言，但仍不支持脚本执行检测、HTML 转义判定与内容安全语义断言",
     suggestedExtension: "扩展 HTML 转义/脚本执行检测断言与响应体字段断言（无害探测数据）",
     matcher: /内容安全|XSS|注入|转义|响应内容/
   },
   {
     capabilityId: "CAP-NETWORK-ASSERTION",
     description: "网络响应状态/API 业务码/响应体字段断言",
-    dslGap: "DSL v0.3 不支持网络响应状态断言、API 业务码断言、响应体字段断言与正则/Schema 断言",
+    dslGap: "DSL v0.4 已支持 network-status 与 response-field（受限 path/mode），但仍不支持 API 业务码专用断言、JSON Schema 断言与响应体 Schema 校验",
     suggestedExtension: "扩展网络响应状态断言、API 业务码与响应体字段/正则/Schema 断言",
     matcher: /网络|接口|令牌|响应状态|业务码/
   },
   {
     capabilityId: "CAP-DATA-ASSERTION",
     description: "数据层持久化与幂等性断言",
-    dslGap: "DSL v0.3 缺少数据层断言、Fixture 与测试数据清理能力（仅支持页面级 text 断言验证 P-CYCLE）",
+    dslGap: "DSL v0.4 支持 form-value/attribute/network-status/response-field/text 与页面级 P-CYCLE 文本再读，但仍缺少数据层主键再读、Fixture 与测试数据清理能力",
     suggestedExtension: "扩展数据再读断言、测试数据 Fixture 与清理动作、API 业务码断言",
     matcher: /数据层|幂等|数据核对|数据清理|重复/
   },
   {
     capabilityId: "CAP-TEXT-RULE-ASSERTION",
     description: "业务规则提示文案/数据清洗断言",
-    dslGap: "DSL v0.3 不支持针对校验提示文案、清洗结果的精确断言与正则断言",
+    dslGap: "DSL v0.4 已支持 text/url regex、form-value 与 attribute，但需求未提供明确提示文案时无法自动生成业务文案断言",
     suggestedExtension: "扩展正则断言、表单值断言与属性值断言",
     matcher: /文案|提示|清洗|规则校验|业务规则|校验断言/
   }
@@ -101,7 +101,7 @@ const CAPABILITY_RULES: CapabilityRule[] = [
 const GENERIC_CAPABILITY: CapabilityRule = {
   capabilityId: "CAP-ADVANCED-ASSERTION",
   description: "高级断言/测试数据能力",
-  dslGap: "DSL v0.3 不支持该场景所需的高级断言或测试数据能力",
+  dslGap: "DSL v0.4 不支持该场景所需的高级断言或测试数据能力",
   suggestedExtension: "按 docs/p7-dsl-gaps.md 扩展断言与 Fixture/清理能力",
   matcher: /.*/
 };
@@ -324,7 +324,7 @@ export function evaluateDesignGate(input: EvaluateDesignGateInput): EvaluateDesi
   const securityUnsupported = unsupported.filter((scenario) => scenario.dimension === "security").length;
   const exceptionUnsupported = unsupported.filter((scenario) => scenario.dimension === "exception").length;
   if (securityUnsupported > 0) {
-    disclosures.push(`安全场景共 ${securityUnsupported} 条因 DSL v0.3 能力限制需人工执行或扩展 DSL 后执行`);
+    disclosures.push(`安全场景共 ${securityUnsupported} 条因 DSL 能力限制需人工执行或扩展 DSL 后执行`);
   }
   if (exceptionUnsupported > 0) {
     disclosures.push(`异常场景共 ${exceptionUnsupported} 条不可自动执行，需要人工执行或补充 DSL 能力`);

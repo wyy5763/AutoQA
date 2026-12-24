@@ -379,7 +379,7 @@ export function buildReport(input: BuildReportInput): BuiltReport {
     aiAutomationNotes: {
       aiUsage: "AI 仅提供需求理解、页面原型、测试场景、质量叙述与报告叙述建议；所有执行结果、断言、证据、覆盖率与结论均由确定性代码产生",
       limitations: [
-        "安全场景、权限越权与部分异常/边界断言受 DSL v0.3 能力限制，标记为不可自动执行并披露",
+        "安全场景、权限越权与部分异常/边界断言受 DSL v0.4 能力限制，标记为不可自动执行并披露",
         "真实账号密码与 Token 不进入用例、Prompt 或报告",
         "未提供无害测试夹具、账号角色上下文、下载校验与内容安全断言时不会伪装为可执行用例"
       ],

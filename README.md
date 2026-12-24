@@ -27,7 +27,7 @@ AgentOrchestrator (P7, src/orchestrator/)          — scheduling infrastructure
 Six fixed business agents (src/agents/)
   ├─ A1 Requirement Analysis  (requirement-analysis/)  → modules, features, rules, roles, source refs, unknowns
   ├─ A2 Page Exploration      (page-exploration/)       → reuses src/explorer/, page prototypes, unexplored reasons
-  ├─ A3 Test Design           (test-design/)            → 9 dimensions, scenarios, DSL v0.3 cases, design gate
+  ├─ A3 Test Design           (test-design/)            → 9 dimensions, scenarios, DSL v0.4 cases, design gate
   ├─ A4 Test Execution        (test-execution/)         → reuses core runner.ts → src/ego/ (Ego only, no AI)
   ├─ A5 Quality Assessment    (quality-assessment/)     → independent review, defects, gaps, retest request
   └─ A6 Test Report           (test-report/)            → 6 metrics, defects, coverage, tester-bak workspace
@@ -36,7 +36,7 @@ AI assist layer (src/ai/)     — advisory only: provider, structured JSON, time
 Knowledge base (knowledge/)   — versioned dimensions/pages/security/boundary/defect/gate rules + tester-bak methodology
           │
 AutoQA Core
-  ├─ Test DSL v0.3 + JSON Schema Validation (Ajv)
+  ├─ Test DSL v0.4 (v0.3 compatible) + JSON Schema Validation (Ajv)
   ├─ Runner + Lifecycle + Retries + Cancellation
   ├─ Risk Policy (safe / caution / destructive + approvals)
   ├─ Secrets Resolver + Redaction
@@ -115,6 +115,7 @@ src/
 knowledge/       # P7 versioned rules (dimensions, tester-bak methodology, page types, security triggers, boundary rules, defect classification, design gate + budgets)
 schemas/
   test-case.schema.json # Test DSL v0.3 JSON Schema
+  test-case.v0.4.schema.json # Test DSL v0.4 JSON Schema (additive, v0.3 compatible)
   agent-task.schema.json / agent-result.schema.json / workflow-state.schema.json / ... # P7 agent protocol + stage output schemas (14 new)
 examples/
   p1-smoke.ts    # live P1 acceptance flow against a local fixture
@@ -186,7 +187,7 @@ npm run smoke:p53
 # (auto-skips in tests when tester-bak data is absent)
 npm run audit:p531
 
-# Validate a test case against Test DSL v0.3
+# Validate a test case against Test DSL v0.4 (v0.3 compatible)
 npm run cli -- validate examples/p1-smoke/case.json
 
 # Explore any real site into a persisted feature map
@@ -425,7 +426,7 @@ Safety filters skip non-HTTP links, asset/download extensions, and destructive/l
 - Network/console section: type counts, significant events table (`network.failed`, HTTP 4xx/5xx, `console.error`/`warning`, `page.error`) and a collapsible full event table.
 - All dynamic content is HTML-escaped; default output is `<run-dir>/report.html`; `events.json` is merged automatically when `result.json` has no embedded events.
 
-See [docs/test-case-dsl.md](docs/test-case-dsl.md) for the full DSL v0.3 reference.
+See [docs/test-case-dsl.md](docs/test-case-dsl.md) for the full DSL v0.4/v0.3 reference.
 
 ## Coverage gap analysis and supplemental cases (P5 / P5.1 / P5.2 / P5.3 / P5.3.1 / P5.3.2)
 
@@ -470,12 +471,12 @@ See [docs/report-workspace.md](docs/report-workspace.md) for the full layout, op
 
 P7 adds a six-stage agent workflow on top of the existing deterministic engine (no new execution engine, no Playwright path, no duplicated explorer/reporting):
 
-- **Six fixed business agents**: A1 requirement analysis (`requirement-analysis.json` with modules/features/rules/roles/source refs/unknowns), A2 page exploration (reuses `src/explorer/`, page prototypes, unexplored reasons), A3 test design (9 dimensions, `test-scenarios.json`, DSL v0.3 `test-cases.json` validated by `validateTestCase`, `test-design-coverage.json`, `design-gaps.json`, design gate), A4 test execution (reuses `runCase` → Ego only; risk preflight/approval gating; evidence; no AI calls), A5 quality assessment (independent review, defect classification, automation-fault separation, coverage gaps, quality gate, `retest-request.json`), A6 test report (six distinguished coverage metrics, defects, unexecuted list, HTML/Markdown/JSON, tester-bak workspace).
+- **Six fixed business agents**: A1 requirement analysis (`requirement-analysis.json` with modules/features/rules/roles/source refs/unknowns), A2 page exploration (reuses `src/explorer/`, page prototypes, unexplored reasons), A3 test design (9 dimensions, `test-scenarios.json`, DSL v0.4 `test-cases.json` with v0.3 fallback validated by `validateTestCase`, `test-design-coverage.json`, `design-gaps.json`, design gate), A4 test execution (reuses `runCase` → Ego only; risk preflight/approval gating; environment fingerprint; evidence; no AI calls), A5 quality assessment (independent review, defect classification, automation-fault separation, coverage gaps, quality gate, `retest-request.json`), A6 test report (six distinguished coverage metrics, defects, unexecuted list, HTML/Markdown/JSON, tester-bak workspace).
 - **Orchestrator** (`src/orchestrator/`): state machine `CREATED → REQUIREMENT_ANALYSIS → PAGE_EXPLORATION → TEST_DESIGN → DESIGN_GATE → TEST_EXECUTION → QUALITY_ASSESSMENT → (RETEST_REQUIRED → TEST_DESIGN loop) → TEST_REPORT → COMPLETED`, plus `WAITING_APPROVAL / NEEDS_INPUT / BLOCKED / FAILED / CANCELLED`; budgets (`maxRetestRounds=3`, `maxCasesPerTask=50`, `maxAICalls=20`, `stageTimeoutMs=120000`, `maxTotalRunMs=900000`, `maxStageRetries=1`); resume/consistency checks, completed stages preserved, unexecuted results reused by `runId/caseId`, project/task/run isolation, concurrent-run lock, approval gate, staged execution.
 - **AI layer** (`src/ai/`): `AIProvider` interface, `MockAIProvider`, `OpenAICompatibleProvider`, `generateStructured` with bounded JSON repair and strict Schema validation, `AIAssist` with timeout/cancel/fallback/budget, call logger with token counts (no prompt text/secrets), secret guard; default disabled (`AUTOQA_AI_PROVIDER=none`).
 - **Knowledge base** (`knowledge/`): versioned JSON/Markdown rules (dimensions, tester-bak methodology, page types, security triggers, boundary rules, defect classification, design gate + budgets) loaded through `src/knowledge/`.
-- **DSL capability gaps**: `docs/p7-dsl-gaps.md` records the 11 capability gaps (attribute/form-value/network-status/api-code/response-field/data-reread/regex/schema assertions, fixtures, cleanup, account context) and their `CAP-*` IDs; DSL v0.3 is unchanged and non-automatable scenarios are disclosed instead of being disguised as executable.
-- **Verification**: `npm test` (212 tests incl. 54 P7 tests and 9 P7.1 tests), `npm run smoke:p7` (offline), `npm run smoke:p7-live` (real Ego against a local fixture, 4/4 cases passed), `autoqa test-ai` CLI; see [docs/p7-acceptance.md](docs/p7-acceptance.md). The real authorized test-environment 12-step acceptance has **not** been executed yet (requires user-provided authorized test environment and seeded defect data).
+- **DSL capability gaps**: `docs/p7-dsl-gaps.md` records the 11 capability gaps (attribute/form-value/network-status/api-code/response-field/data-reread/regex/schema assertions, fixtures, cleanup, account context) and their `CAP-*` IDs. DSL v0.4 (P7.1 stage 4) adds `attribute`, `form-value`, `network-status`, `response-field` and `regex` modes while keeping v0.3 cases/schema unchanged; remaining gaps (data re-read, schema assertion, fixtures, cleanup, account context) are still disclosed instead of being disguised as executable.
+- **Verification**: `npm test` (221 tests incl. 54 P7 tests and 18 P7.1 tests), `npm run smoke:p7` (offline), `npm run smoke:p7-live` (real Ego against a local fixture, 4/4 v0.4 cases passed), `autoqa test-ai` CLI; see [docs/p7-acceptance.md](docs/p7-acceptance.md). The real authorized test-environment 12-step acceptance has **not** been executed yet (requires user-provided authorized test environment and seeded defect data).
 
 ## Current implementation status
 

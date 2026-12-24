@@ -219,7 +219,7 @@ export class TestDesignAgent extends BaseAgent<TestDesignAgentInput> {
       });
       if (!built.testCase) {
         scenario.automatable = false;
-        scenario.unsupportedReason = built.unsupportedReason ?? "当前 DSL v0.3 不支持该场景自动执行";
+        scenario.unsupportedReason = built.unsupportedReason ?? "当前 DSL v0.4 不支持该场景自动执行";
         delete scenario.caseId;
         continue;
       }
@@ -228,7 +228,7 @@ export class TestDesignAgent extends BaseAgent<TestDesignAgentInput> {
         validated = validateTestCase(built.testCase, caseId);
       } catch (cause) {
         scenario.automatable = false;
-        scenario.unsupportedReason = `生成的用例未通过 DSL v0.3 校验：${errorMessage(cause)}`;
+        scenario.unsupportedReason = `生成的用例未通过 DSL v0.4 校验：${errorMessage(cause)}`;
         delete scenario.caseId;
         warnings.push(`场景 ${scenario.scenarioId} 生成的用例 ${caseId} 未通过 DSL 校验，已标记为不可自动执行`);
         continue;

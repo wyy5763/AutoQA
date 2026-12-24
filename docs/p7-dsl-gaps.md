@@ -1,8 +1,10 @@
 # P7 DSL 能力差距清单与扩展说明
 
-本文件对应 AutoQA P7 任务书 §10：先建立 **Test DSL v0.3 → 自动测试需求** 的能力差距清单，再决定扩展；当前阶段**只产出差距清单与能力缺口分类，不修改 DSL Schema**。
+本文件对应 AutoQA P7 任务书 §10：先建立 **Test DSL v0.3 → 自动测试需求** 的能力差距清单，再决定扩展。
 
 > 结论先行：P7 的 A3 测试设计 Agent 遇到 DSL v0.3 无法可靠表达的场景时，必须标记 `automatable: false` 并填写 `unsupportedReason`，同步写入 `design-gaps.json` 的 `unsupportedCapabilities`（能力缺口 ID 见 §3）和 `coverage-gate` 披露项，**绝不把不可执行场景伪装成可执行用例**。这些场景在 A5/A6 中计为“未自动执行/未覆盖”，不参与通过率与执行覆盖率分子。
+>
+> **P7.1 阶段 4 更新**：已实施 **Test DSL v0.4**（`schemas/test-case.v0.4.schema.json`，`dslVersion: "0.4"`），v0.3 用例与 Schema 保持不变、向后兼容。已支持项为 G1 `attribute`、G2 `form-value`、G3 `network-status`、G4/G5 `response-field`（含 `exists`/`type`/`equals`/`contains`/`regex` 模式，可覆盖常见 HTTP 200 + 业务码形态）、G7 `text`/`url`/`attribute`/`form-value`/`response-field` 的 `regex` 模式；**仍未支持**：G6 数据层按主键再读、G8 JSON Schema 模式断言、G9 Fixture、G10 清理钩子、G11 多账号上下文，以及 `api-code` 独立断言与响应 Schema 校验。剩余缺口继续按 `CAP-*` 披露（各 `CAP-*` 的 `dslGap` 文案已按 v0.4 现状更新）。详见 §6。
 
 ## 1. Test DSL v0.3 现状（基线）
 
@@ -61,9 +63,9 @@ A3 的 `evaluateDesignGate()` 会根据不可自动场景的 `unsupportedReason`
 3. 标记 `automatable: false` 的场景必须给出 `unsupportedReason`；
 4. 不可自动场景不会进入 `test-cases.json`，只在 `test-scenarios.json`/`design-gaps.json`/`unexecuted.json` 中保留。
 
-## 4. 扩展决策与优先级（尚未实施，待后续版本评审）
+## 4. 扩展决策与优先级（阶段 4 已实现高优先级项，其余待后续版本评审）
 
-以下仅为**建议**，本轮未修改 `schemas/test-case.schema.json` 与 Runner，保持 v0.3 向后兼容。
+以下优先级表保留为原始评估；其中高优先级三项（`regex`、`attribute`/`form-value`、`network-status` + `response-field`）已在 P7.1 阶段 4 以 DSL v0.4 实现，`schemas/test-case.schema.json`（v0.3）保持不变，历史用例继续兼容。实施状态与剩余缺口见 §6。
 
 | 优先级 | 建议扩展 | 对应差距项 | 价值 | 风险/约束 |
 | --- | --- | --- | --- | --- |
@@ -83,3 +85,28 @@ A3 的 `evaluateDesignGate()` 会根据不可自动场景的 `unsupportedReason`
 5. **不允许 AI 生成未经验证的可执行代码**：AI（A3）只能输出结构化场景/用例数据，且必须通过 `validateTestCase()`、设计门禁与能力校验；AI 不得产出脚本、不得绕过 Schema、不得将不可自动场景伪装成可执行用例；扩展后的新断言同样必须走确定性验证与执行。
 6. **凭据与安全**：多账号、夹具、清理等扩展不得降低现有安全边界（真实凭据不出环境变量、不写日志/报告/state、上传用无害文件、XSS/注入用无害探测、越权用专用 A/B 测试账号与自有数据、生产环境默认禁止破坏性与攻击性测试）。
 7. **可追溯**：每个断言/动作的失败必须落到 `TestResult` 与证据，新增断言类型需在 `src/core/schema.ts`、`src/core/runner.ts`、诊断分类与文档中同步登记。
+
+## 6. P7.1 阶段 4：DSL v0.4 实施状态
+
+实施内容：`schemas/test-case.v0.4.schema.json`、`src/core/schema.ts`（v0.4 校验与语义校验）、`src/core/types.ts`、`src/assertions/engine.ts`（`evaluateAssertionWithContext`）、`src/assertions/response-path.ts`、`src/events/inspector.ts`（`captureResponseBodies`）、`src/core/runner.ts`（断言上下文、脱敏、响应体剥离）、`src/agents/test-design/case-generator.ts`（v0.4 生成与 `onlyStructuralAssertions` 标签）、`src/agents/test-design/coverage-gate.ts`（`CAP-*` 文案更新）。规则见 `docs/test-case-dsl.md` 的「DSL v0.4 业务结果断言」。
+
+| 差距项 | v0.4 状态 | 说明 / 剩余差距 |
+| --- | --- | --- |
+| G1 属性值断言 | **已支持** | `attribute`：`target` 限 CSS，`attribute` 白名单字符并禁止 `on*`/原型链名，`mode: equals\|contains\|regex`；布尔属性返回布尔，不存在返回 `null` |
+| G2 表单值断言 | **已支持** | `form-value`：input / textarea / checkbox·radio / select 单选与多选；支持 `equals/contains/regex`；元素缺失或不支持类型明确失败 |
+| G3 网络响应状态断言 | **已支持** | `network-status`：URL（`urlContains`/`urlPattern`）、`method`、`stepId` 过滤，`status` 精确或 `statusRange` 区间；数据来自本次执行 `network.response` 事件；无匹配/无事件/`monitor=false` 明确失败 |
+| G4 API 业务码断言 | **部分支持（经 `response-field`）** | 无独立 `api-code` 断言类型；常见形态可用 `response-field`（如 `path: "code", expected: 0`）表达；特殊业务码校验语义仍需人工或后续扩展 |
+| G5 响应体字段断言 | **已支持（基础）** | `response-field`：`equals/contains/regex/exists/type`，受限 JSON path（`.` 与 `[n]`，禁止原型链段）；响应体仅来自本次执行 CDP `Network.getResponseBody`（XHR/Fetch/JSON，上限 50 个/65,536 字符），仅内存供断言使用，持久化前剥离；`length`/`schema` 模式未支持 |
+| G6 数据再读断言 | **未支持** | 仍只有页面级 `text` 再读与 `response-field` 接口字段校验；按业务主键定位数据行/详情再读未实现 |
+| G7 正则断言 | **已支持** | `text`/`url`/`attribute`/`form-value`/`response-field` 均支持 `regex`；长度 ≤ 200 且校验期编译，非法正则拒绝（JS `RegExp`，未引入 RE2） |
+| G8 Schema 断言 | **未支持** | `response-field` 不支持 `mode: "schema"` 与外部 JSON Schema 引用 |
+| G9 Fixture | **未支持** | 仍只有 `upload` 路径与 `${ENV}` 占位符 |
+| G10 测试数据清理 | **未支持** | 无用例级 `cleanup`/`teardown`；写/删仍依赖独立审批用例 |
+| G11 账号角色上下文 | **未支持** | 仍为单会话 + `${ENV}`；多账号越权场景继续标记 `automatable: false` |
+
+真实 Ego 验证（本机 ego-browser 0.6.5.39）：
+
+- `page.evaluate` 自包含函数读取属性（如 `textarea#note` 的 `aria-label` → `"备注"`）与表单值（如 `input#kw` 的 `value`）可用；`attribute`/`form-value` 在任何页面上均走固定内部 `evaluate` 函数，不接收用户脚本。
+- `page.cdp("Network.getResponseBody", { requestId })` 可读取 XHR/Fetch 响应体（同一请求重复读取仍返回相同响应体），因此 `response-field` 纳入 v0.4 正式交付，而非条件项。
+- `npm run smoke:p7-live` 生成 4 条 v0.4 用例并全部通过（含 `TC-FEAT-001-02` 空提交与 `TC-FEAT-001-03` 超长输入的 `form-value` 断言），`result.json` 中无 `responseBody` 字段。
+- A3 在无明确业务断言可用时生成的用例带 `onlyStructuralAssertions` 标签；阶段 5 的 A5 据此判定 `unverified_business`，不把结构断言通过计为业务通过。

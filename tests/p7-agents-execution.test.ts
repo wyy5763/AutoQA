@@ -455,7 +455,11 @@ test("A4 reuses only unchanged case content (caseVersion) and requires re-approv
   assert.ok(changedCaution, "expected a caution case with a fill step");
   const mutateFill = (item: TestCase, value: string): TestCase => ({
     ...item,
-    steps: item.steps.map((step) => (step.action === "fill" ? { ...step, value } : step))
+    steps: item.steps.map((step) => (step.action === "fill" ? { ...step, value } : step)),
+    // Keep generated business assertions consistent with the mutated input value.
+    assertions: item.assertions.map((assertion) =>
+      assertion.type === "form-value" ? { ...assertion, expected: value } : assertion
+    )
   });
   const changedCases = allCases.map((item) => {
     if (item.id === changedSafe.id) return mutateFill(item, "autoqa_changed_safe");

@@ -134,7 +134,7 @@ Usage:
 
 Commands:
   doctor    Inspect the installed Ego Lite runtime and API guide version
-  validate  Validate a test case JSON file against Test DSL v0.3
+  validate  Validate a test case JSON file against Test DSL v0.3/v0.4
   run       Execute a JSON test case against the real Ego browser
   report    Render a self-contained HTML report from a persisted run
   workspace Initialize a reports/{date}-{feature}-第{N}轮 delivery workspace with meta.json, 01~06 templates, 证据/ and 自动化脚本/; repair-archive retries archiving a persisted run into a round and updates the locked matrix

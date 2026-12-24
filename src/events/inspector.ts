@@ -31,6 +31,17 @@ export interface EventCollectionWindow {
  */
 export const DEFAULT_STEP_ATTRIBUTION_TOLERANCE_MS = 250;
 
+/** Limits for in-memory CDP response body capture (never persisted to results). */
+export const MAX_RESPONSE_BODY_CHARS = 65_536;
+export const MAX_CAPTURED_RESPONSE_BODIES = 50;
+
+interface PendingResponseBody {
+  page: EgoPageAdapter;
+  label: string;
+  event: TestEvent;
+  requestId: string;
+}
+
 function isWithinStepWindow(timestamp: string, window: EventCollectionWindow): boolean {
   const at = Date.parse(timestamp);
   if (!Number.isFinite(at)) return false;
@@ -55,6 +66,9 @@ export class InspectorSession {
   private readonly attached = new WeakSet<EgoPageAdapter>();
   private readonly collected: TestEvent[] = [];
   private readonly errors: string[] = [];
+  private readonly pendingResponseBodies: PendingResponseBody[] = [];
+  private readonly pendingResponseKeys = new Set<string>();
+  private responseBodiesCaptured = 0;
   private sequence = 0;
 
   constructor(private readonly options: InspectorSessionOptions) {
@@ -75,6 +89,69 @@ export class InspectorSession {
 
   get monitorErrors(): string[] {
     return [...this.errors];
+  }
+
+  /**
+   * Fetches response bodies for eligible network.response events (XHR/Fetch
+   * or JSON) via CDP Network.getResponseBody and attaches them to the
+   * in-memory event metadata (redacted, size-limited). Failures only record
+   * monitor errors and never break execution. The Runner calls this before
+   * assertions and strips bodies from persisted result events.
+   */
+  async captureResponseBodies(): Promise<void> {
+    if (this.pendingResponseBodies.length === 0) return;
+    const pending = this.pendingResponseBodies.splice(0, this.pendingResponseBodies.length);
+    for (const item of pending) {
+      if (this.responseBodiesCaptured >= MAX_CAPTURED_RESPONSE_BODIES) break;
+      if (typeof item.page.cdp !== "function") continue;
+      let response: Record<string, unknown> | undefined;
+      try {
+        response = await item.page.cdp(
+          "Network.getResponseBody",
+          { requestId: item.requestId },
+          { timeout: 5000 }
+        );
+      } catch (cause) {
+        this.errors.push(
+          `page ${item.label}: failed to read response body: ${cause instanceof Error ? cause.message : String(cause)}`
+        );
+        continue;
+      }
+      if (!response || typeof response.body !== "string" || response.base64Encoded === true) continue;
+      this.responseBodiesCaptured += 1;
+      const raw = response.body;
+      const truncated = raw.length > MAX_RESPONSE_BODY_CHARS;
+      const text = truncated ? raw.slice(0, MAX_RESPONSE_BODY_CHARS) : raw;
+      let parsed: unknown = text;
+      if (!truncated) {
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          parsed = text;
+        }
+      }
+      const responseBody = redactUnknown(parsed, this.options.redact);
+      const metadata: Record<string, unknown> = { ...(item.event.metadata ?? {}), responseBody };
+      if (truncated) metadata.responseBodyTruncated = true;
+      item.event.metadata = metadata;
+    }
+  }
+
+  private enqueueResponseBody(page: EgoPageAdapter, label: string, event: TestEvent): void {
+    if (typeof page.cdp !== "function") return;
+    const requestId =
+      typeof event.metadata?.requestId === "string" ? event.metadata.requestId : undefined;
+    if (!requestId) return;
+    const mimeType =
+      typeof event.metadata?.mimeType === "string" ? event.metadata.mimeType.toLowerCase() : "";
+    const resourceType = (event.resourceType ?? "").toLowerCase();
+    const eligible = resourceType === "xhr" || resourceType === "fetch" || mimeType.includes("json");
+    if (!eligible) return;
+    const key = `${label}:${requestId}`;
+    if (this.pendingResponseKeys.has(key)) return;
+    if (this.pendingResponseBodies.length + this.responseBodiesCaptured >= MAX_CAPTURED_RESPONSE_BODIES) return;
+    this.pendingResponseKeys.add(key);
+    this.pendingResponseBodies.push({ page, label, event, requestId });
   }
 
   async attachPage(page: EgoPageAdapter, label?: string): Promise<void> {
@@ -151,6 +228,9 @@ export class InspectorSession {
           if (attributed) {
             const { stepId: _omitted, ...rest } = redacted;
             event = rest;
+          }
+          if (event.type === "network.response") {
+            this.enqueueResponseBody(page, label, event);
           }
           this.collected.push(event);
           this.bus.publish(event);

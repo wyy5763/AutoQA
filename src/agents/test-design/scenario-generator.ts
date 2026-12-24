@@ -146,7 +146,7 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
     let unsupportedReason: string | undefined;
     if (item.automatable === false) {
       automatable = false;
-      unsupportedReason = item.unsupportedReason ?? "当前 DSL v0.3 不支持该场景自动执行";
+      unsupportedReason = item.unsupportedReason ?? "当前 DSL v0.4 不支持该场景自动执行";
     } else {
       const decision = decideAutomatable({
         dimension: item.dimension,
@@ -405,7 +405,7 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
           sourceRefs: feature.sourceRefs,
           expectedResults: ["流程按定义顺序流转，跳步或逆序操作被拒绝"],
           automatable: false,
-          unsupportedReason: "多步流程状态流转断言需要数据/接口级核对，DSL v0.3 暂不支持"
+          unsupportedReason: "多步流程状态流转断言需要数据/接口级核对，DSL v0.4 暂不支持"
         }) || businessLogicAdded;
     }
     for (const rule of feature.businessRules.slice(0, 2)) {
@@ -422,7 +422,7 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
           sourceRefs: rule.sourceRefs ?? feature.sourceRefs,
           expectedResults: [`系统拒绝违反规则「${rule.description}」的操作并给出提示`],
           automatable: false,
-          unsupportedReason: "业务规则校验断言需要明确提示文案或数据核对，DSL v0.3 暂不支持"
+          unsupportedReason: "业务规则校验断言需要明确提示文案或数据核对，DSL v0.4 暂不支持"
         }) || businessLogicAdded;
     }
     if (!businessLogicAdded && !hasScenario(feature.featureId, "business_logic")) {
@@ -469,7 +469,7 @@ export function generateScenarios(input: GenerateScenariosInput): GenerateScenar
     }
 
     // 8. compatibility (not applicable without multi-browser environment)
-    addExclusion(feature.featureId, "compatibility", "未配置多浏览器/分辨率兼容性执行环境，DSL v0.3 不支持兼容性矩阵");
+    addExclusion(feature.featureId, "compatibility", "未配置多浏览器/分辨率兼容性执行环境，DSL v0.4 不支持兼容性矩阵");
 
     // 9. ux (key control visible)
     if (page && (button || anchorMatch.element)) {

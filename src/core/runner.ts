@@ -14,7 +14,7 @@ import type {
   EgoSelectValue,
   EgoTaskSpaceAdapter
 } from "../ego/contracts.js";
-import { evaluateAssertion } from "../assertions/engine.js";
+import { evaluateAssertionWithContext } from "../assertions/engine.js";
 import { FileEvidenceManager } from "../evidence/manager.js";
 import { validateTestCase } from "./schema.js";
 import { computeCaseVersion } from "./case-version.js";
@@ -142,6 +142,7 @@ export function createBlockedResult(
     evidence: [],
     events: [],
     riskDecision,
+    ...(testCase.dslVersion !== undefined ? { dslVersion: testCase.dslVersion } : {}),
     error: reason
   };
   if (testCase.tags) result.tags = [...testCase.tags];
@@ -359,9 +360,40 @@ export async function runCase(input: TestCase, options: RunnerOptions): Promise<
       }
     }
 
+    // Capture events buffered before assertions (and eligible response bodies)
+    // so network-status / response-field assertions see them without changing
+    // step attribution rules.
+    try {
+      await inspector.collect(undefined);
+    } catch {
+      // Monitoring failures must not break test execution.
+    }
+    try {
+      await inspector.captureResponseBodies();
+    } catch {
+      // Response body capture must not break test execution.
+    }
+    const assertionEvents = inspector.events;
+    const responseBodies = new Map<string, unknown>();
+    for (const event of assertionEvents) {
+      if (event.metadata && "responseBody" in event.metadata) {
+        responseBodies.set(event.id, event.metadata.responseBody);
+      }
+    }
     for (const assertion of resolvedCase.assertions) {
       throwIfAborted(options.signal);
-      const result = await guardAction(evaluateAssertion(context.page, assertion), context);
+      const result = await guardAction(
+        evaluateAssertionWithContext(
+          {
+            page: context.page,
+            events: assertionEvents,
+            responseBodies,
+            monitorDisabled: options.monitor === false
+          },
+          assertion
+        ),
+        context
+      );
       const safeResult = redactUnknown(result, redact);
       assertions.push(safeResult);
       if (safeResult.status === "failed") {
@@ -415,7 +447,7 @@ export async function runCase(input: TestCase, options: RunnerOptions): Promise<
   }
 
   const finished = now();
-  const events = inspector.events;
+  const events = stripResponseBodies(inspector.events);
   for (const message of Array.from(new Set(inspector.monitorErrors))) {
     emit("monitor:warning", { message });
   }
@@ -439,6 +471,7 @@ export async function runCase(input: TestCase, options: RunnerOptions): Promise<
     ...(error ? { error } : {})
   };
   if (testCase.tags) result.tags = [...testCase.tags];
+  if (testCase.dslVersion !== undefined) result.dslVersion = testCase.dslVersion;
   const diagnosis = buildFailureContext({
     status,
     ...(error !== undefined ? { error } : {}),
@@ -715,4 +748,23 @@ function cancellableDelay(ms: number, signal?: AbortSignal): Promise<void> {
 
 function errorMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
+}
+
+/**
+ * Removes in-memory response bodies from events before persisting results so
+ * reports/history do not grow with payloads or retain captured content.
+ */
+function stripResponseBodies(events: TestEvent[]): TestEvent[] {
+  return events.map((event) => {
+    const metadata = event.metadata;
+    if (!metadata || (!("responseBody" in metadata) && !("responseBodyTruncated" in metadata))) {
+      return event;
+    }
+    const { responseBody: _body, responseBodyTruncated: _truncated, ...rest } = metadata;
+    if (Object.keys(rest).length === 0) {
+      const { metadata: _metadata, ...eventRest } = event;
+      return eventRest;
+    }
+    return { ...event, metadata: rest };
+  });
 }

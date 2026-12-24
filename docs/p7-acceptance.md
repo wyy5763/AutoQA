@@ -15,8 +15,9 @@
 | **P7 合计** | | **54** | **54/54 通过** |
 | `tests/p7.1-environment-fingerprint.test.ts` | P7.1 阶段 2：环境指纹归一化/确定性、A4 同环境复用回归、跨 environment/跨 baseUrl 不复用、旧摘要/旧记录缺指纹不复用、跨环境风险用例重新审批、Orchestrator 环境输入不一致 warning 且不覆盖持久化输入并禁止复用 | 4 | 4/4 通过 |
 | `tests/p7.1-control-confidence.test.ts` | P7.1 阶段 3：控件匹配置信度（精确/包含/Token/短标签降级/歧义/无匹配不回退首个输入框）、破坏性按钮排除与通用按钮唯一回退、文本锚点低置信度标记、A3 低置信度不生成依赖控件用例并披露、标准夹具无回归 | 5 | 5/5 通过 |
-| **P7.1 阶段 2–3 小计** | | **9** | **9/9 通过** |
-| 全量回归 `npm test` | 原有 149 项 + P7 54 项 + P7.1 阶段 2–3 9 项 | **212** | **212/212 通过** |
+| `tests/p7.1-dsl-v0.4.test.ts` | P7.1 阶段 4：DSL v0.4 Schema 与 v0.3 兼容路由、非法断言拒绝（正则/属性/目标/网络/响应字段）、`attribute`/`form-value`/regex 断言单元、`network-status`/`response-field` 事件上下文断言、Runner 集成（真实事件上下文、脱敏、响应体不落盘、caseVersion 变化、动作失败优先）、A3 生成 v0.4 用例与 `onlyStructuralAssertions` 标记 | 9 | 9/9 通过 |
+| **P7.1 阶段 2–4 小计** | | **18** | **18/18 通过** |
+| 全量回归 `npm test` | 原有 149 项 + P7 54 项 + P7.1 阶段 2–4 18 项 | **221** | **221/221 通过** |
 
 运行方式：
 
@@ -98,11 +99,11 @@ npm test
 
 1. **真实授权测试环境 12 步验收未执行**：需用户提供测试环境地址、需求文档、预置功能清单/可控缺陷、专用测试账号（建议只提供 B 类测试账号与无害数据），并确认该环境为测试环境、非生产环境。
 2. **AI 真实供应商联调未做**：仅通过 `MockAIProvider`、脚本化 Provider 与本地 HTTP 模拟服务器验证协议、重试、超时、降级与预算；未使用真实云端 API Key 发起调用（符合“Key 只从环境变量读取、不写入仓库”的要求）。若需联调，请在本地设置环境变量后通过 `autoqa test-ai` 验证。
-3. **DSL 扩展未实施**：仅建立 `docs/p7-dsl-gaps.md` 能力差距清单与 `CAP-*` 分类；`schemas/test-case.schema.json` 与 Runner 保持 v0.3 未改动，扩展建议待后续版本评审。
+3. **DSL 扩展**：P7.1 阶段 4 已实施 DSL v0.4（`schemas/test-case.v0.4.schema.json`，兼容 v0.3）：新增 `attribute`、`form-value`、`network-status`、`response-field` 断言与 `text/url` 的 `regex` 模式，`schemas/test-case.schema.json`（v0.3）保持不变；仍缺 G6 数据层按主键再读、G8 JSON Schema 断言、G9 Fixture、G10 清理钩子、G11 多账号上下文等（详见 `docs/p7-dsl-gaps.md` §6），相关场景继续按 `CAP-*` 披露为不可自动执行。
 4. **A2 任务取消未单独测试**：由 `BaseAgent` 统一状态映射保证，A1/A3/A4/A5/A6 与 Orchestrator 均有取消测试。
 5. **A5 对 P0/P1 被审批阻断场景的处理**：作为 `automationIssues`/`blockers`/`disclosures` 记录，不伪造产品缺陷，也不计为通过。
 6. **测试产物与真实环境信息**：`artifacts/`、`reports/` 已被 `.gitignore` 忽略；`workflow-state.json` 不写入 `env`/凭据；报告与用例不回写敏感值。
-7. **A3 自动用例断言强度**：DSL v0.3 仅有 `text/url/visible/not-visible/count` 断言，`functional/exception/boundary` 的自动用例只能断言页面控件可见/页面结构（P-CYCLE 用例额外断言写入值文本再读）。这些用例能验证“脚本可执行、页面未崩溃”，**不能单独证明业务结果正确**；已在 `docs/p7-dsl-gaps.md` 记录为属性值/表单值/网络/响应体断言缺口，真实项目验收需结合人工核对，不能仅凭 `passed` 判定业务通过。
+7. **A3 自动用例断言强度**：P7.1 阶段 4 的 DSL v0.4 已为自动用例补充 `form-value`（输入回填/清空/保留）等业务结果断言，P-CYCLE 用例保留写入后文本再读；但页面探索无法确定业务提示文案、接口或数据校验时，`functional/exception/boundary` 用例仍可能只含结构断言（`visible`/`not-visible`/`count`），此类用例带 `onlyStructuralAssertions` 标签，A5 在阶段 5 将其判为 `unverified_business` 而非业务通过；自动用例仍不能替代真实项目的人工业务核对。
 8. **A1 需求文档格式**：当前确定性解析支持 `.md/.markdown/.txt/.json`；`.docx/.doc/.pdf` 不做伪造解析，只产生 warnings/unknowns（已在 A1 中显式披露）。
 
 ## 7. P7 评审问题复核记录
@@ -145,3 +146,20 @@ npm test
 | 匹配规则 | 阈值来自 `knowledge/workflow-rules/coverage-gate.json` 的 `controlMatching`（high 0.8 / medium 0.5 / ambiguityGap 0.1 / allowGenericButtonFallback true）；标签完全一致 1.0、包含 0.85、Token 重叠 `min(0.8, shared/min(labelTokens, featureTokens))`、单字标签降级；破坏性按钮永不选中；通用提交按钮仅在唯一候选且功能文本无删除/退出语义时回退为 `medium` |
 | 低置信度行为 | `matchInput` 不回退 `inputs[0]`；歧义/低于阈值/无匹配时 `element` 为空；依赖该控件的场景 `automatable: false` + `unsupportedReason`，或无场景时写入排除原因；低置信度信息进入 A3 `warnings` 与设计门禁 `disclosures` |
 | 兼容性 | `labelScore` 与 `matchFeatureToPage` 语义不变；旧函数 `findInput/findPrimaryButton/textAnchor` 保留为兼容封装（不再回退首个输入框）；DSL v0.3 未改动 |
+
+### 阶段 4：DSL v0.4 业务结果断言
+
+| 检查项 | 结果 |
+| --- | --- |
+| `npm run typecheck` | 通过 |
+| `npm test` | **221/221 通过**（原 149 + P7 54 + P7.1 阶段 2–4 18） |
+| 新增断言能力 | `text`/`url` 增加 `regex`；新增 `attribute`、`form-value`、`network-status`、`response-field`（`equals/contains/regex/exists/type`，受限 JSON path）共 9 类断言，每类独立子 schema `additionalProperties: false` |
+| Schema 兼容 | `schemas/test-case.schema.json`（v0.3）未改动；`dslVersion: "0.3"` 与未声明版本的 v0.3 用例行为及错误消息不变；无 `dslVersion` 但含新断言类型时路由到 v0.4 并报缺少 `dslVersion`；未知版本被明确拒绝 |
+| 语义校验 | 正则 ≤ 200 字符且校验期编译；`statusRange.min <= max`；`stepId` 必须存在；`attribute` 禁止 `on*` 与原型链属性名；`attribute`/`form-value` 仅允许 CSS 目标；`response-field` 的 `mode: type` 必填 `valueType`、其他模式必填 `expected`（`contains/regex` 需字符串） |
+| 断言求值 | `attribute`/`form-value` 通过固定自包含 `page.evaluate` 函数读取（不接收用户脚本）；`network-status` 读取本次运行 `network.response` 事件并区分无事件/无匹配/状态不符/`monitor=false`；`response-field` 读取本次 CDP 捕获的响应体并区分无响应体/非 JSON/字段缺失 |
+| 响应体捕获与脱敏 | Runner 在断言前 `collect()` + `captureResponseBodies()`；仅 XHR/Fetch/JSON，上限 50 个/65,536 字符；`redactUnknown` 脱敏；持久化前 `stripResponseBodies()` 剥离，`result.json`/`events.json` 不含 `responseBody` |
+| Runner 集成 | 新断言在 `runCase` 中通过/失败并写入 `AssertionResult`（脱敏后 actual/expected）；`TestResult.dslVersion` 记录；动作失败仍优先于断言（断言不执行）；`caseVersion` 纳入 `dslVersion` 与断言内容 |
+| A3 生成 | 新用例 `dslVersion: "0.4"`；写入类/空提交/超长输入用例生成 `form-value` 断言，P-CYCLE 保留文本再读，UX 保留 `visible`；非 UX 且仅含结构断言的用例带 `onlyStructuralAssertions` 标签；设计门禁与 `CAP-*` 文案按 v0.4 现状更新 |
+| 真实 Ego 探针（ego-browser 0.6.5.39） | `page.evaluate` 自包含函数读取属性与表单值可用；`Network.getResponseBody` 可读取 XHR/Fetch 响应体（重复读取仍返回同一响应体）→ `response-field` 纳入 v0.4 正式交付 |
+| 真实 Ego 冒烟 `npm run smoke:p7-live`（ego-browser 0.6.5.39） | 7 阶段全部 `completed(1)`；4/4 用例 passed（`TC-FEAT-001-01` 文本断言；`TC-FEAT-001-02` 空提交表单值断言+文本；`TC-FEAT-001-03` 超长输入表单值断言+文本；`TC-FEAT-001-04` 可见性断言）；`result.json` 中无 `responseBody` 字段；`environmentFingerprint` 按本次 `baseUrl` 端口重新计算并在全部记录一致；`warnings: []` |
+| 兼容性 | 不修改历史测试结果与 v0.3 用例/报告；临时探针未入库；`dist/`、`artifacts/`、`reports/` 均被 `.gitignore` 忽略 |

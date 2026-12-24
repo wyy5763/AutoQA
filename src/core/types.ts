@@ -27,7 +27,11 @@ export interface TestStep {
   retry?: StepRetry;
 }
 
+export type TestCaseDslVersion = "0.3" | "0.4";
+
 export interface TestCase {
+  /** Test DSL version; omitted defaults to "0.3". New assertions require "0.4". */
+  dslVersion?: TestCaseDslVersion;
   id: string;
   title: string;
   project: string;
@@ -40,12 +44,50 @@ export interface TestCase {
   assertions: AssertionSpec[];
 }
 
+export type AssertionMode = "contains" | "equals" | "regex";
+
+export type ResponseFieldValueType = "string" | "number" | "boolean" | "object" | "array";
+
+export type ResponseFieldMode = "equals" | "contains" | "regex" | "exists" | "type";
+
 export type AssertionSpec =
-  | { type: "text"; expected: string; mode?: "contains" | "equals"; target?: string }
-  | { type: "url"; expected: string; mode?: "contains" | "equals" }
+  | { type: "text"; expected: string; mode?: AssertionMode; target?: string }
+  | { type: "url"; expected: string; mode?: AssertionMode }
   | { type: "visible"; target: string }
   | { type: "not-visible"; target: string }
-  | { type: "count"; target: string; expected: number };
+  | { type: "count"; target: string; expected: number }
+  | {
+      type: "attribute";
+      target: string;
+      attribute: string;
+      expected: string | number | boolean;
+      mode?: AssertionMode;
+    }
+  | {
+      type: "form-value";
+      target: string;
+      expected: string | string[] | boolean | number;
+      mode?: AssertionMode;
+    }
+  | {
+      type: "network-status";
+      urlContains?: string;
+      urlPattern?: string;
+      method?: string;
+      status?: number;
+      statusRange?: { min: number; max: number };
+      stepId?: string;
+    }
+  | {
+      type: "response-field";
+      urlContains?: string;
+      urlPattern?: string;
+      method?: string;
+      path: string;
+      expected?: unknown;
+      mode?: ResponseFieldMode;
+      valueType?: ResponseFieldValueType;
+    };
 
 export interface StepResult {
   stepId: string;
@@ -80,6 +122,8 @@ export interface TestResult {
   runId?: string;
   caseId: string;
   caseVersion?: string;
+  /** Test DSL version declared by the executed case (v0.4 cases only). */
+  dslVersion?: TestCaseDslVersion;
   title: string;
   project: string;
   environment: string;

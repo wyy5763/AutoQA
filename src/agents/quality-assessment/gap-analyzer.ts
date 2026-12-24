@@ -153,7 +153,7 @@ export function analyzeQualityGaps(
   // 4. Non-automatable scenarios for P0/P1 are disclosed (checked but not auto-executed).
   const unsupportedSecurity = context.scenarios.filter((scenario) => !scenario.automatable && scenario.dimension === "security");
   if (unsupportedSecurity.length > 0) {
-    disclosures.push(`安全场景共 ${unsupportedSecurity.length} 条未自动执行（DSL v0.3 能力限制），已明确披露，需要人工执行或扩展 DSL`);
+    disclosures.push(`安全场景共 ${unsupportedSecurity.length} 条未自动执行（DSL v0.4 能力限制），已明确披露，需要人工执行或扩展 DSL`);
   }
   const unsupportedException = context.scenarios.filter((scenario) => !scenario.automatable && scenario.dimension === "exception");
   if (unsupportedException.length > 0) {

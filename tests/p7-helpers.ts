@@ -9,14 +9,40 @@ export interface FakePageOptions {
   currentUrl?: string;
   visible?: boolean;
   count?: number;
+  /** Attribute values keyed by CSS selector then attribute name (false/null included). */
+  attributes?: Record<string, Record<string, string | boolean | null>>;
+  /** Initial form values keyed by CSS selector. */
+  formValues?: Record<string, unknown>;
+  /** Selectors treated as missing by evaluate() probes. */
+  missingSelectors?: string[];
+  /** Raw CDP events returned by events() on each drain (queue is cleared). */
+  events?: Array<{ method: string; params?: Record<string, unknown>; sessionId?: string }>;
+  /** Response bodies returned by cdp("Network.getResponseBody") keyed by requestId. */
+  responseBodies?: Record<string, unknown>;
   onGoto?: (url: string, page: FakePage) => void;
   onFill?: (target: unknown, value: string, page: FakePage) => void;
+  onClick?: (target: unknown, page: FakePage) => void;
   onSnapshot?: (() => Promise<string> | string) | undefined;
 }
 
 export interface FakePage extends EgoPageAdapter {
   calls: Array<Record<string, unknown>>;
-  state: { text: string; url: string; visible: boolean; count: number };
+  state: {
+    text: string;
+    url: string;
+    visible: boolean;
+    count: number;
+    filled: Record<string, unknown>;
+  };
+}
+
+function normalizeFakeSelector(target: unknown): string {
+  return String(target ?? "")
+    .trim()
+    .replace(/^loc=css:/i, "")
+    .replace(/^css:/i, "")
+    .replace(/^css=/i, "")
+    .trim();
 }
 
 export function createFakePage(options: FakePageOptions = {}): FakePage {
@@ -25,13 +51,20 @@ export function createFakePage(options: FakePageOptions = {}): FakePage {
     text: options.text ?? "新增任务 任务名称 autoqa_persist dashboard",
     url: options.currentUrl ?? "http://127.0.0.1:59999/",
     visible: options.visible ?? true,
-    count: options.count ?? 1
+    count: options.count ?? 1,
+    filled: {} as Record<string, unknown>
   };
+  const eventQueue = (options.events ?? []).map((event) => ({
+    method: event.method,
+    ...(event.params !== undefined ? { params: event.params } : {}),
+    ...(event.sessionId !== undefined ? { sessionId: event.sessionId } : {})
+  }));
   const page: FakePage = {
     calls,
     state,
     async goto(url: string) {
       calls.push({ method: "goto", url });
+      for (const key of Object.keys(state.filled)) delete state.filled[key];
       state.url = url;
       options.onGoto?.(url, page);
     },
@@ -46,9 +79,11 @@ export function createFakePage(options: FakePageOptions = {}): FakePage {
     },
     async click(target: unknown) {
       calls.push({ method: "click", target });
+      options.onClick?.(target, page);
     },
     async fill(target: unknown, value: string) {
       calls.push({ method: "fill", target, value });
+      state.filled[normalizeFakeSelector(target)] = value;
       options.onFill?.(target, value, page);
     },
     async isVisible(target: unknown) {
@@ -64,6 +99,60 @@ export function createFakePage(options: FakePageOptions = {}): FakePage {
     },
     async screenshot() {
       calls.push({ method: "screenshot" });
+    },
+    async startMonitoring(monitoring?: { network?: boolean; console?: boolean }) {
+      calls.push({ method: "startMonitoring", monitoring });
+    },
+    async events() {
+      calls.push({ method: "events" });
+      return eventQueue.splice(0, eventQueue.length);
+    },
+    async cdp(
+      method: string,
+      params: Record<string, unknown> = {},
+      _options?: { timeout?: number }
+    ): Promise<Record<string, unknown> | undefined> {
+      calls.push({ method: "cdp", cdpMethod: method, params });
+      if (method === "Network.getResponseBody") {
+        const requestId = typeof params.requestId === "string" ? params.requestId : "";
+        if (!options.responseBodies || !Object.prototype.hasOwnProperty.call(options.responseBodies, requestId)) {
+          return undefined;
+        }
+        const body = options.responseBodies[requestId];
+        return {
+          body: typeof body === "string" ? body : JSON.stringify(body),
+          base64Encoded: false
+        };
+      }
+      return {};
+    },
+    async evaluate<T = unknown>(
+      _script: string | ((...args: any[]) => T),
+      arg?: unknown
+    ): Promise<T> {
+      calls.push({ method: "evaluate", arg });
+      const probe = (arg ?? {}) as { selector?: string; attribute?: string };
+      const selector = normalizeFakeSelector(probe.selector ?? "");
+      if (typeof probe.attribute === "string") {
+        if ((options.missingSelectors ?? []).includes(selector)) {
+          return { found: false, value: null } as T;
+        }
+        const attrs = options.attributes?.[selector];
+        const hasValue = attrs !== undefined && Object.prototype.hasOwnProperty.call(attrs, probe.attribute);
+        return { found: true, value: hasValue ? attrs[probe.attribute] : null } as T;
+      }
+      if ((options.missingSelectors ?? []).includes(selector)) {
+        return { found: false, kind: "missing", value: null } as T;
+      }
+      if (options.formValues && Object.prototype.hasOwnProperty.call(options.formValues, selector)) {
+        const value = options.formValues[selector];
+        const kind = Array.isArray(value) ? "select-multiple" : typeof value === "boolean" ? "checkbox" : "input";
+        return { found: true, kind, value } as T;
+      }
+      if (Object.prototype.hasOwnProperty.call(state.filled, selector)) {
+        return { found: true, kind: "input", value: state.filled[selector] } as T;
+      }
+      return { found: true, kind: "input", value: "" } as T;
     }
   };
   return page;
