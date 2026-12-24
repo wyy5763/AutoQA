@@ -105,6 +105,8 @@ export interface CreateTaskResult {
   taskDir: string;
   state: WorkflowState;
   resumed: boolean;
+  /** Non-fatal input mismatches detected while resuming an existing task (e.g. environment changed). */
+  warnings?: string[];
 }
 
 export interface OrchestratorOptions {

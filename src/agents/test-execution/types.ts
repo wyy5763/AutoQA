@@ -18,10 +18,19 @@ export interface ApprovalRecord {
   approvedAt?: string;
 }
 
+export interface EnvironmentMetadata {
+  environment: string;
+  baseUrl: string | null;
+  runtimeName?: string;
+  runtimeVersion?: string;
+}
+
 export interface ExecutionCaseResultRecord {
   caseId: string;
   /** Stable content hash of the executed case; reuse requires the same caseVersion. */
   caseVersion?: string;
+  /** Stable fingerprint of the execution environment; reuse requires the same environmentFingerprint. */
+  environmentFingerprint?: string;
   title: string;
   priority?: Priority;
   risk: "safe" | "caution" | "destructive";
@@ -65,6 +74,9 @@ export interface ExecutionSummaryFile {
   generatedAt: string;
   environment: string;
   baseUrl?: string;
+  /** Fingerprint of project + environment + normalized baseUrl; legacy summaries may omit it. */
+  environmentFingerprint?: string;
+  environmentMetadata?: EnvironmentMetadata;
   counts: ExecutionCounts;
   requiresApproval: string[];
   results: ExecutionCaseResultRecord[];
@@ -90,8 +102,10 @@ export interface TestExecutionAgentInput {
   env?: Record<string, string | undefined>;
   ignoreHTTPSErrors?: boolean;
   maskSelectors?: string[];
-  /** Previous round execution summary; results for unchanged cases are reused. */
+  /** Previous round execution summary; results for unchanged cases in the same environment are reused. */
   previousExecutionFile?: string;
+  /** When true no historical result is reused (used when the task's environment input changed). */
+  disableReuse?: boolean;
   /** Test-environment only helpful flag: validate/preflight without browser actions. */
   dryRun?: boolean;
 }

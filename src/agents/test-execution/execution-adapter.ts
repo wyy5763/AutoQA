@@ -7,6 +7,11 @@ import type { RiskApproval } from "../../policies/risk-policy.js";
 import { FileResultStore } from "../../storage/run-store.js";
 import type { SavedRun } from "../../storage/run-store.js";
 import { safeSegment } from "../base/io.js";
+import {
+  buildEnvironmentFingerprint,
+  buildEnvironmentMetadata,
+  normalizeBaseUrl
+} from "./environment-fingerprint.js";
 import type {
   ExecutionApproval,
   ExecutionCaseResultRecord,
@@ -47,12 +52,14 @@ function buildRecord(
   scenarioId: string | undefined,
   runId: string,
   environment: string,
+  environmentFingerprint: string,
   result: TestResult,
   saved: SavedRun
 ): ExecutionCaseResultRecord {
   const record: ExecutionCaseResultRecord = {
     caseId: testCase.id,
     caseVersion: computeCaseVersion(testCase),
+    environmentFingerprint,
     title: testCase.title,
     priority: testCase.priority,
     risk: testCase.risk,
@@ -81,6 +88,7 @@ function blockedRecord(
   scenarioId: string | undefined,
   runId: string,
   environment: string,
+  environmentFingerprint: string,
   reason: string,
   stage: "risk" | "secrets" | "dsl",
   now: () => Date
@@ -88,6 +96,7 @@ function blockedRecord(
   const record: ExecutionCaseResultRecord = {
     caseId: testCase.id,
     caseVersion: computeCaseVersion(testCase),
+    environmentFingerprint,
     title: testCase.title,
     priority: testCase.priority,
     risk: testCase.risk,
@@ -125,10 +134,23 @@ export async function executeTestCases(
   const warnings: string[] = [];
   const unknowns: string[] = [];
   const approvalMap = toApprovalMap(input.approvals);
+  const environmentFingerprint = buildEnvironmentFingerprint({
+    projectId: context.projectId,
+    environment,
+    baseUrl: input.baseUrl ?? null
+  });
+  const environmentMetadata = buildEnvironmentMetadata({
+    environment,
+    baseUrl: input.baseUrl ?? null,
+    ...(input.runtime !== undefined
+      ? { runtimeName: input.runtime.runtimeName, runtimeVersion: input.runtime.runtimeVersion }
+      : {})
+  });
 
-  // Reuse results from previous rounds only when the case content is unchanged
-  // (identity = caseId + caseVersion content hash).
+  // Reuse results from previous rounds only when case content and execution
+  // environment are unchanged (identity = caseId + caseVersion + environmentFingerprint).
   const previousRecords = new Map<string, ExecutionCaseResultRecord>();
+  const previousReusable = new Map<string, ExecutionCaseResultRecord>();
   if (input.previousExecutionFile) {
     const previous = await readPreviousSummary(input.previousExecutionFile);
     if (previous) {
@@ -136,15 +158,34 @@ export async function executeTestCases(
         if (record.status === "blocked" && record.blockedByApproval) continue;
         if (!previousRecords.has(record.caseId)) previousRecords.set(record.caseId, record);
       }
+      const summaryFingerprint = previous.environmentFingerprint;
+      if (!input.disableReuse && summaryFingerprint === environmentFingerprint) {
+        for (const record of previous.results) {
+          if (record.status === "blocked" && record.blockedByApproval) continue;
+          if (record.environmentFingerprint !== environmentFingerprint) continue;
+          if (!previousReusable.has(record.caseId)) previousReusable.set(record.caseId, record);
+        }
+      }
       if (previous.results.length > 0) {
-        warnings.push(`已读取上一轮执行记录：仅复用 caseId 与用例内容哈希（caseVersion）均一致的记录，不自动重复执行已执行用例`);
+        warnings.push(`已读取上一轮执行记录：仅复用 caseId、用例内容哈希（caseVersion）与执行环境指纹（environmentFingerprint）均一致的记录，不自动重复执行已执行用例`);
+        if (summaryFingerprint !== environmentFingerprint) {
+          warnings.push(
+            summaryFingerprint === undefined
+              ? `上一轮执行摘要缺少执行环境指纹（environmentFingerprint），无法确认执行环境一致，不复用上一轮执行结果（当前环境 ${environment}，指纹 ${environmentFingerprint}）`
+              : `上一轮执行摘要执行环境指纹不一致（${summaryFingerprint} → ${environmentFingerprint}；环境 ${previous.environment ?? "未知"} → ${environment}，baseUrl ${normalizeBaseUrl(previous.baseUrl) ?? "无"} → ${normalizeBaseUrl(input.baseUrl) ?? "无"}），不复用上一轮执行结果`
+          );
+        }
       }
     }
+  }
+  if (input.disableReuse) {
+    warnings.push("任务环境输入与持久化执行环境不一致：已禁止复用历史执行结果，本轮重新执行全部用例");
   }
 
   // Reuse results already present in the current round summary (resume).
   const currentSummaryPath = path.join(context.artifactsDir, "execution-summary.json");
   const currentRecords = new Map<string, ExecutionCaseResultRecord>();
+  const currentReusable = new Map<string, ExecutionCaseResultRecord>();
   const currentAll: ExecutionCaseResultRecord[] = [];
   const existing = await readPreviousSummary(currentSummaryPath, true);
   if (existing) {
@@ -152,6 +193,20 @@ export async function executeTestCases(
       currentAll.push(record);
       if (record.status === "blocked" && record.blockedByApproval) continue;
       currentRecords.set(record.caseId, record);
+      if (
+        !input.disableReuse &&
+        existing.environmentFingerprint === environmentFingerprint &&
+        record.environmentFingerprint === environmentFingerprint
+      ) {
+        currentReusable.set(record.caseId, record);
+      }
+    }
+    if (existing.results.length > 0 && existing.environmentFingerprint !== environmentFingerprint) {
+      warnings.push(
+        existing.environmentFingerprint === undefined
+          ? `当前轮已有执行摘要缺少执行环境指纹（environmentFingerprint），恢复时不复用已有执行结果（当前环境 ${environment}，指纹 ${environmentFingerprint}）`
+          : `当前轮已有执行摘要执行环境指纹不一致（${existing.environmentFingerprint} → ${environmentFingerprint}；环境 ${existing.environment ?? "未知"} → ${environment}），恢复时不复用已有执行结果`
+      );
     }
   }
 
@@ -179,22 +234,32 @@ export async function executeTestCases(
     } catch (cause) {
       sawDslErrors = true;
       const message = cause instanceof Error ? cause.message : String(cause);
-      const record = blockedRecord(rawCase, scenarioId, runId, environment, `DSL 校验失败：${message}`, "dsl", context.now);
+      const record = blockedRecord(
+        rawCase,
+        scenarioId,
+        runId,
+        environment,
+        environmentFingerprint,
+        `DSL 校验失败：${message}`,
+        "dsl",
+        context.now
+      );
       records.push(record);
       warnings.push(`用例 ${rawCase.id} 未通过 DSL/项目校验，已阻止执行：${message}`);
       continue;
     }
 
-    // 2. Previous round / current round reuse: identity = caseId + case content hash.
+    // 2. Previous round / current round reuse: identity = caseId + caseVersion + environmentFingerprint.
     const caseVersion = computeCaseVersion(testCase);
     const previousRecord = previousRecords.get(testCase.id);
     const currentRecord = currentRecords.get(testCase.id);
-    const reusable =
-      previousRecord !== undefined && previousRecord.caseVersion === caseVersion
-        ? previousRecord
-        : currentRecord !== undefined && currentRecord.caseVersion === caseVersion
-          ? currentRecord
-          : undefined;
+    const priorReusable = previousReusable.get(testCase.id);
+    const activeReusable = currentReusable.get(testCase.id);
+    let reusable: ExecutionCaseResultRecord | undefined;
+    if (!input.disableReuse) {
+      if (priorReusable !== undefined && priorReusable.caseVersion === caseVersion) reusable = priorReusable;
+      else if (activeReusable !== undefined && activeReusable.caseVersion === caseVersion) reusable = activeReusable;
+    }
     const contentChanged =
       (previousRecord !== undefined && previousRecord.caseVersion !== caseVersion) ||
       (currentRecord !== undefined && currentRecord.caseVersion !== caseVersion);
@@ -203,6 +268,25 @@ export async function executeTestCases(
         `用例 ${testCase.id} 内容已变化（旧版本 ${previousRecord?.caseVersion ?? currentRecord?.caseVersion ?? "缺失"} → 当前 ${caseVersion}），不复用旧执行结果`
       );
     }
+    const previousEnvironmentChanged =
+      previousRecord !== undefined && previousRecord.environmentFingerprint !== environmentFingerprint;
+    const currentEnvironmentChanged =
+      currentRecord !== undefined && currentRecord.environmentFingerprint !== environmentFingerprint;
+    if (previousEnvironmentChanged) {
+      warnings.push(
+        previousRecord.environmentFingerprint === undefined
+          ? `用例 ${testCase.id} 上一轮执行记录缺少环境指纹（environmentFingerprint），不复用旧执行结果`
+          : `用例 ${testCase.id} 执行环境指纹不一致（${previousRecord.environmentFingerprint} → ${environmentFingerprint}），不复用旧执行结果`
+      );
+    }
+    if (currentEnvironmentChanged) {
+      warnings.push(
+        currentRecord.environmentFingerprint === undefined
+          ? `用例 ${testCase.id} 本轮已有执行记录缺少环境指纹（environmentFingerprint），恢复时不复用该记录`
+          : `用例 ${testCase.id} 本轮已有执行记录环境指纹不一致（${currentRecord.environmentFingerprint} → ${environmentFingerprint}），恢复时不复用该记录`
+      );
+    }
+    const environmentChanged = previousEnvironmentChanged || currentEnvironmentChanged;
     if (reusable) {
       const reused: ExecutionCaseResultRecord = { ...reusable, reused: true };
       if (previousRecords.has(testCase.id) && reusable.runId !== runId) reused.reusedFromRound = context.round - 1;
@@ -214,14 +298,15 @@ export async function executeTestCases(
 
     // 3. Preflight: risk policy + secrets (shared with runner).
     // A changed caution/destructive case must be re-approved after the change:
-    // a stale approval from before the content change is never reused.
+    // a stale approval from before the content/environment change is never reused.
     const approval = approvalMap.get(testCase.id);
     const approvalRecord = input.approvals?.find((item) => item.caseId === testCase.id);
     const reapprovalRequest = currentAll.find(
       (record) =>
         record.caseId === testCase.id &&
         record.caseVersion === caseVersion &&
-        record.blockedByApproval === true
+        record.blockedByApproval === true &&
+        record.environmentFingerprint === environmentFingerprint
     );
     const reapprovalFresh =
       approval !== undefined &&
@@ -229,7 +314,8 @@ export async function executeTestCases(
       approvalRecord?.approvedAt !== undefined &&
       reapprovalRequest.finishedAt !== undefined &&
       Date.parse(approvalRecord.approvedAt) >= Date.parse(reapprovalRequest.finishedAt);
-    const staleDangerousApproval = contentChanged && testCase.risk !== "safe" && !reapprovalFresh;
+    const staleDangerousApproval =
+      (contentChanged || environmentChanged) && testCase.risk !== "safe" && !reapprovalFresh;
     const effectiveApproval = staleDangerousApproval ? undefined : approval;
     const preflightOptions: {
       env?: Record<string, string | undefined>;
@@ -257,13 +343,15 @@ export async function executeTestCases(
           runId
         });
         const saved = await store.save(blocked, { runId, batchId });
-        const record = buildRecord(testCase, scenarioId, runId, environment, blocked, saved);
+        const record = buildRecord(testCase, scenarioId, runId, environment, environmentFingerprint, blocked, saved);
         record.blockedByApproval = true;
         record.blockedStage = "risk";
         records.push(record);
         warnings.push(
           staleDangerousApproval
-            ? `用例 ${testCase.id} 内容已变化（风险等级 ${testCase.risk}），旧审批不再适用，已阻止执行并等待重新审批`
+            ? contentChanged
+              ? `用例 ${testCase.id} 内容已变化（风险等级 ${testCase.risk}），旧审批不再适用，已阻止执行并等待重新审批`
+              : `用例 ${testCase.id} 执行环境已变化（风险等级 ${testCase.risk}），旧审批不再适用，已阻止执行并等待重新审批`
             : `用例 ${testCase.id} 风险等级为 ${testCase.risk}，缺少审批，已阻止执行并等待审批`
         );
       } else {
@@ -271,7 +359,7 @@ export async function executeTestCases(
           runId
         });
         const saved = await store.save(blocked, { runId, batchId });
-        const record = buildRecord(testCase, scenarioId, runId, environment, blocked, saved);
+        const record = buildRecord(testCase, scenarioId, runId, environment, environmentFingerprint, blocked, saved);
         record.blockedStage = preflight.stage;
         records.push(record);
         warnings.push(`用例 ${testCase.id} 前置检查未通过（${preflight.stage}），已阻止执行：${preflight.reason}`);
@@ -284,6 +372,7 @@ export async function executeTestCases(
       const dryRecord: ExecutionCaseResultRecord = {
         caseId: testCase.id,
         caseVersion,
+        environmentFingerprint,
         title: testCase.title,
         priority: testCase.priority,
         risk: testCase.risk,
@@ -330,7 +419,7 @@ export async function executeTestCases(
       cancelled = true;
     }
     const saved = await store.save(result, { runId, batchId });
-    const record = buildRecord(testCase, scenarioId, runId, environment, result, saved);
+    const record = buildRecord(testCase, scenarioId, runId, environment, environmentFingerprint, result, saved);
     records.push(record);
     context.log?.({
       type: "case:executed",
@@ -361,6 +450,8 @@ export async function executeTestCases(
     round: context.round,
     generatedAt: context.now().toISOString(),
     environment,
+    environmentFingerprint,
+    environmentMetadata,
     counts,
     requiresApproval,
     results: records,

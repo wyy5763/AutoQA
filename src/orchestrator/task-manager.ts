@@ -7,10 +7,12 @@ import {
   createStageStates,
   firstPendingStage,
   mergeBudgets,
+  readPersistedInputs,
   sanitizeInputs,
   STAGE_SEQUENCE,
   validateWorkflowState
 } from "./workflow.js";
+import { normalizeBaseUrl } from "../agents/test-execution/environment-fingerprint.js";
 import {
   OrchestratorError,
   type ApprovalRecord,
@@ -227,8 +229,59 @@ export class TaskManager {
         );
       }
       const reconciled = await reconcileWorkflowState(existing, paths, this.now);
-      if (reconciled.changed) await store.saveState(reconciled.state);
-      return { taskId, projectId: existing.projectId, taskDir: paths.taskDir, state: reconciled.state, resumed: true };
+      // Environment inputs are facts of the existing task: never silently
+      // overwrite them. A mismatch is surfaced as warning + event, and the
+      // execution stage stops reusing historical results for this task.
+      const inputWarnings: string[] = [];
+      const persisted = readPersistedInputs(existing);
+      const persistedEnvironment = persisted.environment ?? "test";
+      const requestedEnvironment = options.environment;
+      if (requestedEnvironment !== undefined && requestedEnvironment !== persistedEnvironment) {
+        inputWarnings.push(
+          `任务 ${taskId} 已存在，持久化执行环境为 ${persistedEnvironment}，本次传入 ${requestedEnvironment} 不一致；未覆盖持久化输入，执行仍使用 ${persistedEnvironment}（如需切换环境请新建任务）`
+        );
+      }
+      const persistedUrl = persisted.baseUrl ?? existing.projectUrl;
+      const requestedUrl = options.baseUrl ?? options.projectUrl;
+      if (
+        requestedUrl !== undefined &&
+        persistedUrl !== undefined &&
+        normalizeBaseUrl(requestedUrl) !== normalizeBaseUrl(persistedUrl)
+      ) {
+        inputWarnings.push(
+          `任务 ${taskId} 已存在，持久化 baseUrl 为 ${persistedUrl}，本次传入 ${requestedUrl} 不一致；未覆盖持久化输入（如需切换环境请新建任务）`
+        );
+      }
+      if (inputWarnings.length > 0) {
+        const priorWarnings = Array.isArray(reconciled.state.stats.inputWarnings)
+          ? (reconciled.state.stats.inputWarnings as unknown[]).filter((item): item is string => typeof item === "string")
+          : [];
+        reconciled.state.stats.inputWarnings = Array.from(new Set([...priorWarnings, ...inputWarnings]));
+        reconciled.state.stats.environmentMismatch = {
+          persisted: { environment: persistedEnvironment, baseUrl: persistedUrl ?? null },
+          requested: { environment: requestedEnvironment ?? null, baseUrl: requestedUrl ?? null },
+          at: nowText,
+          warnings: inputWarnings
+        };
+        reconciled.changed = true;
+        await store.saveState(reconciled.state);
+        await store.appendEvent({
+          type: "task:warning",
+          taskId,
+          at: nowText,
+          detail: { kind: "environment_input_mismatch", warnings: inputWarnings }
+        });
+      } else if (reconciled.changed) {
+        await store.saveState(reconciled.state);
+      }
+      return {
+        taskId,
+        projectId: existing.projectId,
+        taskDir: paths.taskDir,
+        state: reconciled.state,
+        resumed: true,
+        ...(inputWarnings.length > 0 ? { warnings: inputWarnings } : {})
+      };
     }
     if (!options.requirementFile && (!options.requirementText || options.requirementText.trim().length === 0)) {
       throw new OrchestratorError("TASK_INPUT_INVALID", "创建任务需要 requirementFile 或 requirementText");

@@ -13,7 +13,9 @@
 | `tests/p7-agents-execution.test.ts` | A4 测试执行（真实 Runner 调用链、风险阻断/审批、dryRun、失败诊断、`caseId + caseVersion` 内容哈希复用、变更风险用例重新审批、历史无 `caseVersion` 不复用）、A5 质量判断（独立复核、缺陷分类、自动化故障、覆盖缺口、补测计划）、A6 测试报告（六指标、报告工作区、未执行不算通过、高严重度阻断发布） | 14 | 14/14 通过 |
 | `tests/p7-orchestrator.test.ts` | Orchestrator 端到端：六阶段完整流程、审批、分阶段、设计门禁重评、失败重试与恢复、NEEDS_INPUT、补测闭环与预算耗尽、用例/时长预算、项目隔离/并发锁/取消、AI 建议与降级/调用预算 | 10 | 10/10 通过 |
 | **P7 合计** | | **54** | **54/54 通过** |
-| 全量回归 `npm test` | 原有 149 项 + P7 54 项 | **203** | **203/203 通过** |
+| `tests/p7.1-environment-fingerprint.test.ts` | P7.1 阶段 2：环境指纹归一化/确定性、A4 同环境复用回归、跨 environment/跨 baseUrl 不复用、旧摘要/旧记录缺指纹不复用、跨环境风险用例重新审批、Orchestrator 环境输入不一致 warning 且不覆盖持久化输入并禁止复用 | 4 | 4/4 通过 |
+| **P7.1 阶段 2 小计** | | **4** | **4/4 通过** |
+| 全量回归 `npm test` | 原有 149 项 + P7 54 项 + P7.1 阶段 2 4 项 | **207** | **207/207 通过** |
 
 运行方式：
 
@@ -116,3 +118,18 @@ npm test
 | A2 复杂弹窗/动态 Tab/深层流程 | **需真实项目验证**：当前复用既有 Explorer，本地 fixture 无法覆盖 | 待用户提供授权测试环境后执行 §12.3 的 12 步验收 |
 | A5 真实缺陷识别质量 | 离线 fixture 已覆盖断言失败→产品缺陷、自动化故障不计缺陷、未执行/证据不足阻断；真实缺陷样本待验证 | 待授权测试环境注入预置缺陷后验证 |
 | AI 真实模型效果 | 仅 Mock/脚本化 Provider 与本地 HTTP 模拟验证协议、修复重试、超时、降级与预算 | 待本地配置真实 API Key 后联调 |
+
+## 8. P7.1 质量加固阶段验证记录
+
+对应实施计划：`docs/p7.1-implementation-plan.md`；代码审查：`docs/p7.1-code-audit.md`。
+
+### 阶段 2：A4 执行环境指纹
+
+| 检查项 | 结果 |
+| --- | --- |
+| `npm run typecheck` | 通过 |
+| `npm test` | **207/207 通过**（原 149 + P7 54 + P7.1 阶段 2 新增 4） |
+| 真实 Ego 冒烟 `npm run smoke:p7-live`（ego-browser 0.6.5.39） | 7 阶段全部 `completed(1)`；4/4 用例 passed；`execution-summary.json` 写入 `environmentFingerprint` 与 `environmentMetadata {environment:"test", baseUrl:"http://127.0.0.1:<本地端口>", runtimeName:"ego", runtimeVersion:"0.6.5.39"}`，所有记录携带同一指纹；`warnings: []` |
+| 复用规则 | 复用要求 `caseId + caseVersion + environmentFingerprint` 同时一致（摘要级与记录级均校验）；跨 `environment` 或跨 `baseUrl` 不复用；缺少指纹的历史摘要/记录不复用；caution/destructive 跨环境或内容变化后必须重新审批 |
+| 恢复已有任务的环境输入不一致 | `createTask` 返回 `warnings`，写入 `state.stats.inputWarnings`、`state.stats.environmentMismatch` 与事件 `task:warning`，不覆盖持久化输入；此后 `TEST_EXECUTION` 以 `disableReuse` 禁止复用历史结果 |
+| 兼容性 | 不修改 `schemas/test-case.schema.json`（DSL v0.3）与历史 `result.json` 结构；旧摘要缺少指纹时安全降级为“不复用、重新执行/重新审批” |

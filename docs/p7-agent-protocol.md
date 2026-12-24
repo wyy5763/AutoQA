@@ -67,7 +67,7 @@ Orchestrator 在调用 Agent 前写入 `running` 任务，结束后写入带 `ou
 
 每行一个 `WorkflowEvent`：`{ type, taskId, stage?, detail?, at }`。主要事件：
 
-- 任务级：`task:created`、`task:started`、`task:resumed`、`task:waiting_approval`、`task:approved`、`task:cancelled`、`task:completed`、`state:reconciled`、`runtime:error`
+- 任务级：`task:created`、`task:started`、`task:resumed`、`task:waiting_approval`、`task:approved`、`task:cancelled`、`task:completed`、`task:warning`（`kind: "environment_input_mismatch"`，恢复已有任务时环境输入与持久化输入不一致）、`state:reconciled`、`runtime:error`
 - 阶段级：`stage:started`（attempt/round/timeoutMs）、`stage:finished`（status/attempt/round/durationMs/warnings/unknowns）、`stage:retry`、`stage:failed`、`stage:blocked`、`stage:needs_input`、`stage:advanced`
 - 补测/预算：`retest:requested`、`retest:started`、`retest:budget_exhausted`、`budget:exceeded`（`kind: "maxTotalRunMs"`）
 - Agent 日志透传：`artifact:written`、`case:reused`、`case:executed`、`runner:event` 等
@@ -188,12 +188,15 @@ Orchestrator 不信任 A3 存储的 `gate.passed`，在 `DESIGN_GATE` 阶段重�
   "generatedAt": "...",
   "environment": "test",
   "baseUrl": "http://127.0.0.1:4173",
+  "environmentFingerprint": "9f1c2d3e4f5a6b7c",
+  "environmentMetadata": { "environment": "test", "baseUrl": "http://127.0.0.1:4173", "runtimeName": "ego", "runtimeVersion": "0.6.5" },
   "counts": { "total": 5, "passed": 5, "failed": 0, "blocked": 0, "skipped": 0, "executed": 5, "reused": 0 },
   "requiresApproval": [],
   "results": [
     {
       "caseId": "TC-FEAT-001-01",
       "caseVersion": "a1b2c3d4e5f60718",
+      "environmentFingerprint": "9f1c2d3e4f5a6b7c",
       "title": "...",
       "priority": "P1",
       "risk": "caution",
@@ -225,7 +228,7 @@ Orchestrator 不信任 A3 存储的 `gate.passed`，在 `DESIGN_GATE` 阶段重�
 }
 ```
 
-说明：`executed` 统计 `passed + failed` 记录（包含被复用的、已经真实执行过的结果），`reused` 单独标记本轮未重复执行；`requiresApproval` 仅列出已 opt-in 但缺少审批 ID 的用例。`caseVersion` 是 `computeCaseVersion(testCase)`（对用例内容做规范化后的 SHA-256 前 16 位）：跨轮/恢复复用必须同时满足 `caseId` 与 `caseVersion` 一致；内容变化时旧结果不复用（安全用例重新执行），caution/destructive 用例必须重新审批（只有审批记录 `approvedAt` 晚于该 `caseVersion` 的重新审批请求时才会执行），缺少 `caseVersion` 的历史记录一律不复用。
+说明：`executed` 统计 `passed + failed` 记录（包含被复用的、已经真实执行过的结果），`reused` 单独标记本轮未重复执行；`requiresApproval` 仅列出已 opt-in 但缺少审批 ID 的用例。`caseVersion` 是 `computeCaseVersion(testCase)`（对用例内容做规范化后的 SHA-256 前 16 位）。`environmentFingerprint` 是 `sha256(JSON({ projectId, environment, baseUrl: normalizeBaseUrl(baseUrl) }))` 的前 16 位（`normalizeBaseUrl` 取 URL origin，空值/非法值归一为 null 或小写原串；`runtimeName/runtimeVersion` 仅写入 `environmentMetadata`，不参与指纹）。跨轮/恢复复用必须同时满足 `caseId`、`caseVersion` 与 `environmentFingerprint` 一致（摘要级与记录级都要一致）；内容变化或环境指纹不一致时旧结果不复用（安全用例重新执行），caution/destructive 用例必须重新审批（只有审批记录 `approvedAt` 晚于该 `caseVersion + environmentFingerprint` 的重新审批请求时才会执行），缺少 `caseVersion` 或 `environmentFingerprint` 的历史摘要/记录一律不复用。恢复已有任务时（`createTask` 传入已存在的 `taskId`）若 `environment/baseUrl` 与持久化输入不一致：返回 `CreateTaskResult.warnings`，写入 `state.stats.inputWarnings`、`state.stats.environmentMismatch` 与事件 `task:warning`，不覆盖持久化输入；此后 `TEST_EXECUTION` 以 `disableReuse: true` 禁止复用历史结果并在摘要 `warnings` 中披露。
 
 ### 3.6 A5 `quality-assessment/quality-assessment.json`（`quality-assessment.schema.json`）
 

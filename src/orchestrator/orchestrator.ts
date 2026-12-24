@@ -868,9 +868,10 @@ export class AgentOrchestrator {
         if (await pathExists(candidate)) previousExecutionFile = candidate;
       }
       const baseUrl = inputs.baseUrl ?? deriveBaseUrl(state.projectUrl);
+      const environmentMismatch = state.stats.environmentMismatch !== undefined && state.stats.environmentMismatch !== null;
       const input: TestExecutionAgentInput = {
         casesFile,
-        ...(inputs.environment !== undefined ? { environment: inputs.environment } : {}),
+        environment: inputs.environment ?? "test",
         ...(baseUrl !== undefined ? { baseUrl } : {}),
         ...(runtime !== undefined ? { runtime } : {}),
         ...(inputs.allowCaution ? { allowCaution: true } : {}),
@@ -881,6 +882,7 @@ export class AgentOrchestrator {
         ...(inputs.maskSelectors !== undefined && inputs.maskSelectors.length > 0
           ? { maskSelectors: inputs.maskSelectors }
           : {}),
+        ...(environmentMismatch ? { disableReuse: true } : {}),
         ...(previousExecutionFile !== undefined ? { previousExecutionFile } : {}),
         ...(inputs.dryRun ? { dryRun: true } : {})
       };
