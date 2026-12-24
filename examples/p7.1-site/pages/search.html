@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>查询任务</title>
+  <style>
+    body { font-family: system-ui, "Microsoft YaHei", sans-serif; margin: 24px; line-height: 1.7; }
+    .tab { display: inline-block; padding: 4px 10px; border: 1px solid #888; margin-bottom: 12px; }
+    input, select, button { font-size: 14px; padding: 4px 8px; margin-right: 8px; }
+  </style>
+</head>
+<body>
+  <h1>查询任务</h1>
+  <div role="tab" id="result-tab" class="tab">查询结果</div>
+  <div id="search-form">
+    <label for="keyword">关键词</label>
+    <input id="keyword" type="text" placeholder="关键词" autocomplete="off">
+    <label for="status">状态</label>
+    <select id="status" aria-label="状态筛选">
+      <option value="">全部状态</option>
+      <option value="open">待处理</option>
+      <option value="done">已完成</option>
+    </select>
+    <button id="search" type="button">查询任务</button>
+  </div>
+  <div id="result-message" role="status"></div>
+  <ul id="result-list"></ul>
+  <script>
+    var listEl = document.getElementById('result-list');
+    var messageEl = document.getElementById('result-message');
+    var keywordInput = document.getElementById('keyword');
+    var statusSelect = document.getElementById('status');
+
+    function renderResults(tasks) {
+      listEl.innerHTML = '';
+      if (!tasks || tasks.length === 0) {
+        messageEl.textContent = '未找到匹配任务';
+        return;
+      }
+      messageEl.textContent = '共 ' + tasks.length + ' 条任务';
+      for (var i = 0; i < tasks.length; i += 1) {
+        var li = document.createElement('li');
+        li.innerHTML = tasks[i].name;
+        listEl.appendChild(li);
+      }
+    }
+
+    function queryTasks() {
+      var keyword = keywordInput.value;
+      if (keyword.trim().length === 0) {
+        messageEl.textContent = '请输入关键词';
+        listEl.innerHTML = '';
+        return;
+      }
+      var url = '/api/tasks?keyword=' + encodeURIComponent(keyword);
+      if (statusSelect.value) url += '&status=' + encodeURIComponent(statusSelect.value);
+      fetch(url)
+        .then(function (response) { return response.json(); })
+        .then(function (data) { renderResults(data.tasks || []); });
+    }
+
+    document.getElementById('search').addEventListener('click', queryTasks);
+
+    fetch('/api/tasks')
+      .then(function (response) { return response.json(); })
+      .then(function (data) { renderResults(data.tasks || []); });
+  </script>
+</body>
+</html>

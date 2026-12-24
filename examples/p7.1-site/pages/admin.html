@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>管理后台</title>
+  <style>
+    body { font-family: system-ui, "Microsoft YaHei", sans-serif; margin: 24px; line-height: 1.7; }
+    button { font-size: 14px; padding: 4px 8px; }
+  </style>
+</head>
+<body>
+  <h1>管理后台</h1>
+  <div id="role-info">正在读取登录状态...</div>
+  <button id="reindex" type="button">重新索引</button>
+  <div id="admin-message" role="status"></div>
+  <script>
+    var messageEl = document.getElementById('admin-message');
+    fetch('/api/session')
+      .then(function (response) { return response.json(); })
+      .then(function (data) {
+        document.getElementById('role-info').textContent = data.role ? ('当前角色：' + data.role) : '当前未登录';
+      });
+    document.getElementById('reindex').addEventListener('click', function () {
+      fetch('/api/admin/reindex', { method: 'POST' })
+        .then(function (response) { return response.json().then(function (data) { return { ok: response.ok, status: response.status, data: data }; }); })
+        .then(function (result) {
+          if (!result.ok) {
+            messageEl.textContent = '操作失败（' + result.status + '）：' + ((result.data && result.data.error) || '未知错误');
+            return;
+          }
+          messageEl.textContent = '重新索引完成：' + result.data.reindexed + ' 条（角色 ' + result.data.role + '）';
+        });
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>意见反馈</title>
+  <style>
+    body { font-family: system-ui, "Microsoft YaHei", sans-serif; margin: 24px; line-height: 1.7; }
+    textarea, button { font-size: 14px; padding: 4px 8px; }
+    textarea { display: block; width: 360px; height: 80px; margin-bottom: 8px; }
+  </style>
+</head>
+<body>
+  <h1>意见反馈</h1>
+  <label for="feedback-content">反馈内容</label>
+  <textarea id="feedback-content" placeholder="反馈内容"></textarea>
+  <button id="publish-feedback" type="button">发布反馈</button>
+  <div id="feedback-message" role="status"></div>
+  <script>
+    var content = document.getElementById('feedback-content');
+    var messageEl = document.getElementById('feedback-message');
+    document.getElementById('publish-feedback').addEventListener('click', function () {
+      var raw = content.value;
+      if (raw.trim().length === 0) {
+        messageEl.textContent = '反馈内容不能为空';
+        return;
+      }
+      messageEl.textContent = '反馈已发布（本地测试数据，不入库）';
+    });
+  </script>
+</body>
+</html>

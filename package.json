@@ -28,6 +28,7 @@
     "migrate:p532": "npm run build && node dist/src/cli/index.js migrate-executions --matrix ../tester-bak/reports/习思三期/test-matrix.json --out-dir artifacts/p532-integrity/migrated",
     "smoke:p7": "npm run build && node dist/examples/p7-smoke.js",
     "smoke:p7-live": "npm run build && node dist/examples/p7-live-smoke.js",
+    "smoke:p71": "npm run build && node dist/examples/p7.1-e2e.js",
     "example:ai-provider": "npm run build && node dist/examples/ai-provider.js",
     "test-ai": "npm run build && node dist/src/cli/index.js test-ai"
   },

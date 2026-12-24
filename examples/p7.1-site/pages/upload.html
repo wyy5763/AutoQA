@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>文件上传</title>
+  <style>
+    body { font-family: system-ui, "Microsoft YaHei", sans-serif; margin: 24px; line-height: 1.7; }
+    .upload-box { display: inline-block; padding: 8px 12px; border: 1px solid #888; margin-bottom: 12px; }
+    button { font-size: 14px; padding: 4px 8px; }
+  </style>
+</head>
+<body>
+  <h1>文件上传</h1>
+  <p>仅用于本地测试的无害文本文件上传入口（不落盘真实文件）。</p>
+  <label class="upload-box" for="file">选择文件上传<input id="file" type="file"></label>
+  <div><button id="upload-btn" type="button">上传文件</button></div>
+  <div id="upload-message" role="status"></div>
+  <script>
+    var fileInput = document.getElementById('file');
+    var messageEl = document.getElementById('upload-message');
+    document.getElementById('upload-btn').addEventListener('click', function () {
+      if (!fileInput.files || fileInput.files.length === 0) {
+        messageEl.textContent = '请选择文件';
+        return;
+      }
+      messageEl.textContent = '上传成功（本地测试，未落盘）';
+    });
+  </script>
+</body>
+</html>

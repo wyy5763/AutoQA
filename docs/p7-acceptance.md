@@ -16,9 +16,9 @@
 | `tests/p7.1-environment-fingerprint.test.ts` | P7.1 阶段 2：环境指纹归一化/确定性、A4 同环境复用回归、跨 environment/跨 baseUrl 不复用、旧摘要/旧记录缺指纹不复用、跨环境风险用例重新审批、Orchestrator 环境输入不一致 warning 且不覆盖持久化输入并禁止复用 | 4 | 4/4 通过 |
 | `tests/p7.1-control-confidence.test.ts` | P7.1 阶段 3：控件匹配置信度（精确/包含/Token/短标签降级/歧义/无匹配不回退首个输入框）、破坏性按钮排除与通用按钮唯一回退、文本锚点低置信度标记、A3 低置信度不生成依赖控件用例并披露、标准夹具无回归 | 5 | 5/5 通过 |
 | `tests/p7.1-dsl-v0.4.test.ts` | P7.1 阶段 4：DSL v0.4 Schema 与 v0.3 兼容路由、非法断言拒绝（正则/属性/目标/网络/响应字段）、`attribute`/`form-value`/regex 断言单元、`network-status`/`response-field` 事件上下文断言、Runner 集成（真实事件上下文、脱敏、响应体不落盘、caseVersion 变化、动作失败优先）、A3 生成 v0.4 用例与 `onlyStructuralAssertions` 标记 | 9 | 9/9 通过 |
-| `tests/p7.1-a5-quality.test.ts` | P7.1 阶段 5：A5 断言强度（仅结构断言 → `unverified_business`、P0/P1 阻断/P2 披露、UX 结构断言允许、补测路由保留原始维度、`requiresBusinessAssertion`/风险与清理提示）、业务断言通过、证据审查（缺类型/缺文件/计数不一致）、缺陷分类矩阵（401/403、404、5xx、网络失败、console/page 错误）、设计缺口/覆盖矩阵/环境指纹披露、A6 报告不计未验证业务通过 | 5 | 5/5 通过 |
-| **P7.1 阶段 2–5 小计** | | **23** | **23/23 通过** |
-| 全量回归 `npm test` | 原有 149 项 + P7 54 项 + P7.1 阶段 2–5 23 项 | **226** | **226/226 通过** |
+| `tests/p7.1-a5-quality.test.ts` | P7.1 阶段 5/6：A5 断言强度（仅结构断言 → `unverified_business`、P0/P1 阻断/P2 披露、UX 结构断言允许、补测路由保留原始维度、`requiresBusinessAssertion`/风险与清理提示）、业务断言通过、证据审查（缺类型/缺文件/计数不一致）、缺陷分类矩阵（401/403、404、5xx、网络失败、console/page 错误）、设计缺口/覆盖矩阵/环境指纹披露、A6 报告不计未验证业务通过、执行缺口已映射请求后补测去重不重复请求 | 6 | 6/6 通过 |
+| **P7.1 阶段 2–6 小计** | | **24** | **24/24 通过** |
+| 全量回归 `npm test` | 原有 149 项 + P7 54 项 + P7.1 阶段 2–6 24 项 | **227** | **227/227 通过** |
 
 运行方式：
 
@@ -77,6 +77,7 @@ npm test
 | --- | --- | --- |
 | 离线全流程冒烟（内存 Ego 替身 + 本地 fixture） | `npm run smoke:p7` | `run#1 WAITING_APPROVAL`（需审批 `TC-FEAT-001-01, TC-FEAT-001-04`）→ `run#2 COMPLETED`，7 阶段全部 `completed(1)`，报告写入 `artifacts/p7-smoke/workspace/.../round-1/test-report` 与 `artifacts/p7-smoke/reports/任务管理-P7冒烟` |
 | 真实 Ego 全流程冒烟（本机 ego-browser 0.6.5.39 + 本地 fixture，非生产） | `npm run smoke:p7-live` | `COMPLETED`，7 阶段 `completed(1)`；页面探索 `{discoveredPages:5, exploredPages:4, unexploredPages:1}`（未探索 `/logout:UNKNOWN` 有原因记录；`/index.html:UPLOAD`，不再因“退出登录”菜单误判为 AUTH）；用例 4 条 `TC-FEAT-001-01~04`（功能/异常/边界/UX），执行 `counts {total:4,passed:4,failed:0,blocked:0,skipped:0,executed:4,reused:0}`（每条证据 2、断言 1；功能用例步骤为 `goto:/index.html → fill:css:input#kw:nth-of-type(1) → click:css:button#search`）；报告 `counts {requirements:1,features:1,scenarios:12,exclusions:2,automatableScenarios:4,cases:4,executed:4,passed:4,failed:0,blocked:0,skipped:0,reused:0,defects:0,severeDefects:0,automationIssues:0,coverageGaps:0,unexecuted:8,retestRounds:0}`；`testExecutionCoverage {totalCases:4, executedCases:4, rate:1}`；发布建议「有条件发布（需修复中低缺陷并披露残余风险）」（因 8 条未自动执行项如实披露） |
+| P7.1 本地可控站点端到端验收（本机 ego-browser 0.6.5.39 + 真实 `EgoLiveRuntime` + Orchestrator，非生产） | `npm run smoke:p71` | `COMPLETED`，`retestRounds=1`；7 阶段 `completed`；6 功能 / 8 页 8/8 探索；设计门禁通过（72 场景、16 排除、15 条 DSL v0.4 用例、9 维度覆盖率 100%）；首轮 `WAITING_APPROVAL`（`TC-FEAT-001-01, TC-FEAT-001-04`）→ 审批后执行完成（15 条：13 passed / 2 failed，每用例 2 份真实证据）；A5 识别预置缺陷 4/4（自动断言：持久化缺失 → `DEF-004 [DATA]`、超长截断 → `DEF-003 [FUNC]`；真实 Ego/接口探测：越权 200 → 确认、未转义 HTML → 确认），披露 `unverified_business=1` 与 7 类 `CAP-*`；补测 `RETEST-002` → 第 2 轮重评后去重不重复请求 → 报告；报告计数 `passed 12 = 13 − 1`、`failed 2`、`unexecuted 57`，发布建议「不建议发布」；数据清理 `cleaned=true`；详见 [docs/p7.1-real-acceptance.md](p7.1-real-acceptance.md) |
 | AI 接入层演示 | `npm run example:ai-provider` | 非法 JSON 第 2 次修复成功；自定义 Provider 正常；`AIAssist` 状态 `used,budget`；`AUTOQA_AI_PROVIDER=none` 不启用；缺 API Key 报 `NOT_CONFIGURED`；调用日志写入 `artifacts/ai-provider-demo/ai-calls.jsonl`（不含 Prompt 原文/密钥） |
 | CLI 全子命令手测（`autoqa test-ai`） | `init / run / approve --all --continue / status --json / report / status --task missing-task / stage TEST_REPORT` | `init` exit 0（`CREATED`，7 阶段 `pending`）；`run` exit 3（`WAITING_APPROVAL`，`requires: ["TC-FEAT-001-01","TC-FEAT-001-04"]`）；`approve --all --continue` exit 0 → `COMPLETED`；`status --json` exit 0；`report` exit 0 列出 6 个报告文件（`test-report.json/.md/.html`、`defects.md`、`coverage-analysis.json`、`unexecuted.json`）及报告工作区目录（`自动化脚本/ 证据/ 01~06 md meta.json test-report.json 测试报告.html`）；未知任务 `[TASK_NOT_FOUND]` exit 1；已完成任务再执行单阶段 `[STAGE_ORDER]` exit 1；未知参数 exit 1 |
 
@@ -90,11 +91,11 @@ npm test
 | 用例 100% DSL 校验通过 | 已实现并有测试 | A3 每条用例调用 `validateTestCase`；`A3 generates schema-valid scenarios and executable DSL cases…` |
 | 执行可追踪 | 已实现并有测试/真实 Ego 冒烟 | `execution-summary.json` + `runs/<runId>/result.json` + 证据 + `agent-results`；`smoke:p7-live` 3 条用例 `ev=2, assert=1` |
 | 关键结论有证据 | 已实现并有测试 | A5 独立复核要求断言与证据；`A5 does not trust passed blindly…`、`A5 classifies automation failures as automation issues… and blocks missing evidence` |
-| 能识别预置缺陷 | 已实现（离线 fixture 验证）；真实环境预置缺陷待授权验证 | `A5 turns assertion failures into confirmed product defects, fails the gate and references evidence`；`A6 reports… high-severity defects block release` |
-| 能发现预置覆盖缺口 | 已实现并有测试 | A3 `design-gaps.json` + A5 `coverageGaps` + 补测闭环测试；`smoke:p7-live` 15 条未自动执行项如实披露 |
-| 至少完成一次完整补测闭环 | 已实现并有离线集成测试；真实环境待验证 | `P7 orchestrator runs a retest loop back to TEST_DESIGN while preserving scenario/case ids` |
-| 报告与执行记录一致 | 已实现并有测试 | `A6 produces traceable…`；`P7 orchestrator keeps AI advisory…`（AI 开启/关闭统计深等） |
-| 真实项目 12 步验收 | **未执行** | 需用户授权测试环境与预置缺陷资料（见 §4） |
+| 能识别预置缺陷 | 已实现并有本地真实 Ego 验收（4/4）；真实授权环境预置缺陷待验证 | `A5 turns assertion failures into confirmed product defects, fails the gate and references evidence`；`A6 reports… high-severity defects block release`；`smoke:p71` 自动断言捕获持久化（DATA）与超长截断（FUNC），真实 Ego/接口探测确认权限越权与内容未转义 |
+| 能发现预置覆盖缺口 | 已实现并有测试 | A3 `design-gaps.json` + A5 `coverageGaps` + 补测闭环测试；`smoke:p7-live` 15 条未自动执行项如实披露；`smoke:p71` 覆盖缺口 1 项 + 7 类 DSL 能力缺口披露 |
+| 至少完成一次完整补测闭环 | 已实现并有离线集成测试与本地真实 Ego 验收 | `P7 orchestrator runs a retest loop back to TEST_DESIGN while preserving scenario/case ids`；`smoke:p71` `retestRounds=1`（`RETEST-002` → 第 2 轮重评 → 去重收敛 → 报告） |
+| 报告与执行记录一致 | 已实现并有测试 | `A6 produces traceable…`；`P7 orchestrator keeps AI advisory…`（AI 开启/关闭统计深等）；`smoke:p71` 报告 `passed 12 = 执行 13 − 未验证 1`、`failed 2`、`unverifiedBusiness 1` |
+| 真实项目 12 步验收 | **未执行**（本地可控站点 + 真实 Ego 验收已完成，见 `docs/p7.1-real-acceptance.md`） | 需用户授权测试环境与预置缺陷资料（见 §4） |
 
 ## 6. 已知限制与未完成项
 
@@ -178,3 +179,18 @@ npm test
 | A6 报告联动 | `metrics.counts.passed`、`testPassRate`、`overview.execution.passed` 不计 `unverified_business`，`overview.execution.unverifiedBusiness` 披露数量；既有报告结构不变 |
 | 真实 Ego 冒烟 `npm run smoke:p7-live`（ego-browser 0.6.5.39） | 7 阶段全部 `completed(1)`；4/4 用例 passed；A5 `gate.passed=true`、`blockers=[]`、`unverifiedBusiness=0`、`evidenceIssues=0`、`resultInconsistencies=0`；真实截图 `.png` 与 Snapshot `.txt` 证据文件均存在并通过审查；`disclosures` 含安全场景未自动执行与 5 类 DSL 能力缺口（`CAP-TEXT-RULE-ASSERTION/CAP-ACCOUNT-CONTEXT/CAP-NETWORK-ASSERTION/CAP-CONTENT-SECURITY-ASSERTION/CAP-DATA-ASSERTION`）；报告 `counts.passed=4`、`overview.execution.unverifiedBusiness=0` |
 | 兼容性 | `DefectCategory` 枚举、`quality-assessment.schema.json`/`retest-request.schema.json` 仅新增可选字段；历史无 `result.json` 的摘要记录行为不变；不修改 v0.3 用例与历史测试结果 |
+
+### 阶段 6：真实 Web 端到端验收（本地可控站点 + 真实 Ego）
+
+完整报告见 [docs/p7.1-real-acceptance.md](p7.1-real-acceptance.md)。以下为验证记录摘要：
+
+| 检查项 | 结果 |
+| --- | --- |
+| `npm run typecheck` | 通过 |
+| `npm test` | **227/227 通过**（原 149 + P7 54 + P7.1 阶段 2–6 24；阶段 6 新增 1 项补测去重测试） |
+| 真实 Ego 端到端验收 `npm run smoke:p71`（ego-browser 0.6.5.39，`127.0.0.1` 本地 fixture，非生产） | `COMPLETED`、`retestRounds=1`；首轮 `WAITING_APPROVAL`（`TC-FEAT-001-01, TC-FEAT-001-04`）→ 审批 → 完成；7 阶段全部 `completed`；A1 6 功能 / A2 8/8 页；A3 设计门禁通过（72 场景、16 排除、15 条 DSL v0.4 用例、9 维度覆盖率 1）；A4 第 1 轮 15 条（13 passed / 2 failed，每用例 2 份真实证据）与第 2 轮复用 15 条，DSL 阻断 0；A5 缺陷 `DEF-003 [FUNC/high]`、`DEF-004 [DATA/high]`，`unverified_business=1`（`TC-FEAT-004-01` 仅结构断言），`evidenceIssues=0`、`resultInconsistencies=0`；预置缺陷 4/4 识别（自动断言 2 + 真实 Ego/接口探测 2）；`RETEST-002` → 第 2 轮重评后去重不重复请求（`retestRequested=false`）→ A6 报告 `passed 12 = 13 − 1`、`failed 2`、`unexecuted 57`、不建议发布；数据清理 `cleaned=true`；`completion` 全部 `true`（退出码 0） |
+| 补测去重修复 | `retest-planner.ts` 新增 `requestCategoryFor`/`retestGapKey`：去重键由 `gap.category`（execution 缺口为 `"execution"`）改为映射后的场景维度，与上一轮 `retest-request.json` 的 `category` 对齐，避免同一执行缺口每轮重复请求直至预算耗尽；测试 `P7.1 A5 retest planner does not re-request an execution gap already mapped and requested in the previous round` |
+| 真实 Ego 冒烟回归 `npm run smoke:p7-live` | 7 阶段 `completed(1)`；4/4 用例 passed；A5 门禁通过、`unverifiedBusiness=0`、`evidenceIssues=0`、`resultInconsistencies=0`；报告 `counts.passed=4` |
+| 补测闭环说明（如实记录） | 第 2 轮新增补测场景 0 条：本轮可补测缺口是既有 `functional` 用例断言强度不足（非缺场景），A3 不会覆盖已存在同维度场景，也未自动改写既有断言；补测闭环验证的是“请求 → 路由回设计 → 门禁 → 复用执行 → A5 去重收敛 → 报告”，不产生死循环 |
+| 真实授权项目 12 步验收 | **未执行**：需用户提供授权测试环境（非生产）、需求文档、预置功能清单/可控缺陷说明与专用测试账号；本地 fixture 验收不等同真实项目验收 |
+| 兼容性与安全 | 未修改 DSL v0.3 schema/历史结果/六 Agent 架构；验收全部在 `127.0.0.1` 内存 fixture 上执行，运行前后 `fixture.reset()`，测试前缀 `autoqa_`；`artifacts/`、`reports/`、`dist/` 不入库 |

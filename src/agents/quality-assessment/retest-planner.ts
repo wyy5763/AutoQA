@@ -2,7 +2,6 @@ import type { Priority } from "../base/types.js";
 import type { RetestRequest, RetestRequestGap } from "../test-design/types.js";
 import type { TestDimension } from "../../knowledge/index.js";
 import { padNumber } from "../base/text.js";
-import { gapDedupeKey } from "./gap-analyzer.js";
 import type { PlannedRetest, QualityCoverageGap } from "./types.js";
 
 const SEVERITY_TO_PRIORITY: Record<string, Priority> = {
@@ -31,6 +30,22 @@ export interface PlanRetestInput {
   previousGapKeys: Set<string>;
 }
 
+/** Maps an execution gap back to the scenario dimension used by the retest request. */
+function requestCategoryFor(gap: QualityCoverageGap): TestDimension {
+  const sourceDimension = DIMENSIONS.has(gap.sourceDimension ?? "") ? (gap.sourceDimension as TestDimension) : undefined;
+  const fallbackDimension = DIMENSIONS.has(gap.dimension) ? (gap.dimension as TestDimension) : undefined;
+  if (gap.category === "execution") return sourceDimension ?? fallbackDimension ?? "functional";
+  return DIMENSIONS.has(gap.category) ? (gap.category as TestDimension) : "functional";
+}
+
+/**
+ * Dedupe key aligned with the gaps actually written to the previous retest
+ * request (`category` is the mapped scenario dimension, not `execution`).
+ */
+export function retestGapKey(gap: QualityCoverageGap): string {
+  return `${gap.featureId}|${requestCategoryFor(gap)}|${gap.missingScenario}`;
+}
+
 /**
  * Plans the retest loop. Only closable, not-yet-requested gaps trigger a new
  * round; maxRounds bounds the loop and remaining gaps are surfaced instead of
@@ -38,7 +53,7 @@ export interface PlanRetestInput {
  */
 export function planRetest(input: PlanRetestInput): PlannedRetest {
   const closable = input.gaps.filter((gap) => gap.closable !== false);
-  const newGaps = closable.filter((gap) => !input.previousGapKeys.has(gapDedupeKey(gap)));
+  const newGaps = closable.filter((gap) => !input.previousGapKeys.has(retestGapKey(gap)));
   if (closable.length === 0) {
     return { retestRequested: false, budgetExhausted: false };
   }
@@ -59,12 +74,7 @@ export function planRetest(input: PlanRetestInput): PlannedRetest {
   }
   const gaps: RetestRequestGap[] = newGaps.map((gap) => {
     const sourceDimension = DIMENSIONS.has(gap.sourceDimension ?? "") ? (gap.sourceDimension as TestDimension) : undefined;
-    const fallbackDimension = DIMENSIONS.has(gap.dimension) ? (gap.dimension as TestDimension) : undefined;
-    const category: TestDimension = gap.category === "execution"
-      ? sourceDimension ?? fallbackDimension ?? "functional"
-      : DIMENSIONS.has(gap.category)
-        ? gap.category
-        : "functional";
+    const category = requestCategoryFor(gap);
     const item: RetestRequestGap = {
       featureId: gap.featureId,
       category,

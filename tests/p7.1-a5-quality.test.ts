@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { QualityAssessmentAgent } from "../src/agents/quality-assessment/agent.js";
-import type { QualityAssessment } from "../src/agents/quality-assessment/types.js";
+import { planRetest } from "../src/agents/quality-assessment/retest-planner.js";
+import type { QualityAssessment, QualityCoverageGap } from "../src/agents/quality-assessment/types.js";
 import { TestReportAgent } from "../src/agents/test-report/agent.js";
 import type { TestReport, TestReportAgentInput } from "../src/agents/test-report/types.js";
 import { createAgentContext } from "../src/agents/base/agent-context.js";
@@ -629,4 +630,35 @@ test("P7.1 A5 loads design gaps/coverage matrix, discloses capability gaps and e
     assert.equal(businessLogicGap.sourceDimension, "business_logic");
   }
   assert.equal(quality.assessment.gate.passed, true, quality.assessment.gate.blockers.join(" | "));
+});
+
+test("P7.1 A5 retest planner does not re-request an execution gap already mapped and requested in the previous round", () => {
+  const gap: QualityCoverageGap = {
+    gapId: "GAP-001",
+    featureId: "FEAT-004",
+    dimension: "functional",
+    sourceDimension: "functional",
+    missingScenario: "用例「意见反馈 - 正常流程」仅通过页面结构断言（visible/count 等），业务结果未验证",
+    category: "execution",
+    severity: "high",
+    closable: true,
+    requiresBusinessAssertion: true,
+    suggestedAction: "为用例补充 DSL v0.4 业务结果断言或人工验证业务结果"
+  };
+  const first = planRetest({ round: 1, maxRounds: 3, gaps: [gap], previousGapKeys: new Set() });
+  assert.equal(first.retestRequested, true);
+  const request = first.request;
+  assert.ok(request);
+  assert.equal(request.gaps.length, 1);
+  // The retest request stores the mapped scenario dimension, while the review gap keeps category "execution".
+  assert.equal(request.gaps[0]?.category, "functional");
+  assert.equal(request.gaps[0]?.requiresBusinessAssertion, true);
+  const previousKeys = new Set(
+    request.gaps.map((item) => `${item.featureId}|${item.category}|${item.missingScenario}`)
+  );
+  const second = planRetest({ round: 2, maxRounds: 3, gaps: [gap], previousGapKeys: previousKeys });
+  assert.equal(second.retestRequested, false);
+  assert.equal(second.budgetExhausted, false);
+  assert.equal(second.request, undefined);
+  assert.equal(second.reason, "剩余的 1 项缺口已在之前的补测请求中提出，未发现新的可补测缺口");
 });

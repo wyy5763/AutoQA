@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>删除任务</title>
+  <style>
+    body { font-family: system-ui, "Microsoft YaHei", sans-serif; margin: 24px; line-height: 1.7; }
+    .tab { display: inline-block; padding: 4px 10px; border: 1px solid #888; margin-bottom: 12px; }
+    button { font-size: 14px; padding: 4px 8px; margin-right: 8px; }
+    #confirm-dialog { margin-top: 12px; padding: 8px; border: 1px solid #999; }
+  </style>
+</head>
+<body>
+  <h1>删除任务</h1>
+  <div role="tab" id="archive-tab" class="tab">归档确认区</div>
+  <p>删除仅作用于 autoqa_ 前缀本地测试数据，需二次确认，删除后不可恢复。</p>
+  <button id="delete-task" type="button">删除任务</button>
+  <div id="confirm-dialog" role="dialog" style="display:none">
+    <p>确认删除该任务？删除后不可恢复。</p>
+    <button id="confirm-delete" type="button">确认删除</button>
+    <button id="cancel-delete" type="button">取消</button>
+  </div>
+  <div id="archive-message" role="status"></div>
+  <script>
+    var dialog = document.getElementById('confirm-dialog');
+    var messageEl = document.getElementById('archive-message');
+    document.getElementById('delete-task').addEventListener('click', function () {
+      dialog.style.display = 'block';
+    });
+    document.getElementById('cancel-delete').addEventListener('click', function () {
+      dialog.style.display = 'none';
+    });
+    document.getElementById('confirm-delete').addEventListener('click', function () {
+      fetch('/api/tasks/seed-1', { method: 'DELETE' })
+        .then(function (response) { return response.json().then(function (data) { return { ok: response.ok, status: response.status, data: data }; }); })
+        .then(function (result) {
+          dialog.style.display = 'none';
+          if (!result.ok) {
+            messageEl.textContent = '删除失败（' + result.status + '）：' + ((result.data && result.data.error) || '未知错误');
+            return;
+          }
+          messageEl.textContent = '删除成功';
+        });
+    });
+  </script>
+</body>
+</html>

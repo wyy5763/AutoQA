@@ -304,6 +304,10 @@ npm run smoke:p7
 # P7 six-agent workflow smoke with real Ego against a local fixture (no production site)
 npm run smoke:p7-live
 
+# P7.1 real-Ego end-to-end acceptance against a local controllable fixture site
+# (7 stages + approval + retest round + preset defects + data cleanup; non-production)
+npm run smoke:p71
+
 # P7 AI layer demo (mock/scripted provider; no real API key required)
 npm run example:ai-provider
 ```
@@ -476,7 +480,7 @@ P7 adds a six-stage agent workflow on top of the existing deterministic engine (
 - **AI layer** (`src/ai/`): `AIProvider` interface, `MockAIProvider`, `OpenAICompatibleProvider`, `generateStructured` with bounded JSON repair and strict Schema validation, `AIAssist` with timeout/cancel/fallback/budget, call logger with token counts (no prompt text/secrets), secret guard; default disabled (`AUTOQA_AI_PROVIDER=none`).
 - **Knowledge base** (`knowledge/`): versioned JSON/Markdown rules (dimensions, tester-bak methodology, page types, security triggers, boundary rules, defect classification, design gate + budgets) loaded through `src/knowledge/`.
 - **DSL capability gaps**: `docs/p7-dsl-gaps.md` records the 11 capability gaps (attribute/form-value/network-status/api-code/response-field/data-reread/regex/schema assertions, fixtures, cleanup, account context) and their `CAP-*` IDs. DSL v0.4 (P7.1 stage 4) adds `attribute`, `form-value`, `network-status`, `response-field` and `regex` modes while keeping v0.3 cases/schema unchanged; remaining gaps (data re-read, schema assertion, fixtures, cleanup, account context) are still disclosed instead of being disguised as executable.
-- **Verification**: `npm test` (226 tests incl. 54 P7 tests and 23 P7.1 tests), `npm run smoke:p7` (offline), `npm run smoke:p7-live` (real Ego against a local fixture, 4/4 v0.4 cases passed), `autoqa test-ai` CLI; see [docs/p7-acceptance.md](docs/p7-acceptance.md). The real authorized test-environment 12-step acceptance has **not** been executed yet (requires user-provided authorized test environment and seeded defect data).
+- **Verification**: `npm test` (227 tests incl. 54 P7 tests and 24 P7.1 tests), `npm run smoke:p7` (offline), `npm run smoke:p7-live` (real Ego against a local fixture, 4/4 v0.4 cases passed), `npm run smoke:p71` (real Ego end-to-end acceptance on the local P7.1 fixture site: 7 stages completed, approval + retest round, 4/4 preset defects detected, report ↔ execution consistent, data cleaned), `autoqa test-ai` CLI; see [docs/p7-acceptance.md](docs/p7-acceptance.md) and [docs/p7.1-real-acceptance.md](docs/p7.1-real-acceptance.md). The real authorized test-environment 12-step acceptance has **not** been executed yet (requires user-provided authorized test environment and seeded defect data).
 
 ## Current implementation status
 
@@ -507,6 +511,7 @@ P7 adds a six-stage agent workflow on top of the existing deterministic engine (
 - [x] P5.3.3 report workspace reliability (cross-project `runs-dir` isolation with warnings, `runId` execution dedupe + same-minute multi-run retention + legacy compatibility, project-level file lock + atomic matrix publish + stale lock recovery, exclusive round directory creation, archive-first delivery with `archive-manifest.json`/`RunArchiveError` and retryable `workspace repair-archive`)
 - [x] P7 six-stage agent collaboration (six fixed business agents A1–A6, Orchestrator state machine/budgets/resume/retest loop/approval gate/project isolation, AI provider layer with structured output/fallback/budget/logs/secret guard, versioned knowledge base, 14 new JSON Schemas, six System Prompts, `autoqa test-ai` CLI, `smoke:p7` + `smoke:p7-live` + `example:ai-provider`, DSL capability-gap inventory `docs/p7-dsl-gaps.md`, docs/acceptance)
 - [x] P7 review hardening: A4 cross-round/resume reuse now requires matching `caseId + caseVersion` (content hash) — changed safe cases re-execute, changed caution/destructive cases require fresh approval (stale approval ignored), legacy records without `caseVersion` are never reused; A3 no longer fabricates input scenarios for delete features, no longer duplicates permission templates under the security dimension, and matches the keyword input/button instead of the first unrelated control; A2 no longer misclassifies pages with a logout menu as `AUTH`
+- [x] P7.1 quality hardening: A4 execution environment fingerprint (reuse requires environment/baseUrl match), A3 control-matching confidence with low-confidence disclosure, DSL v0.4 business-result assertions (`attribute`/`form-value`/`network-status`/`response-field`/regex, v0.3 compatible), A5 assertion-strength review (`unverified_business`), evidence/result-consistency audit, defect classification matrix, design-gap/environment disclosure, retest planning with mapped-dimension dedupe, A6 report exclusion of unverified business passes, and real-Ego end-to-end acceptance on a local controllable fixture site (`npm run smoke:p71`, 4/4 preset defects, retest round, data cleanup); see `docs/p7.1-code-audit.md`, `docs/p7.1-implementation-plan.md`, `docs/p7.1-real-acceptance.md`
 - [ ] Real authorized test-environment 12-step acceptance (requires user-authorized test environment, seeded defects and test accounts)
 - [ ] P8+ planned: DSL capability extensions from `docs/p7-dsl-gaps.md`, real AI provider integration test, further workflow hardening
 

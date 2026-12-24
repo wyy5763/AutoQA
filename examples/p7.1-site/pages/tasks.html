@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>新增任务</title>
+  <style>
+    body { font-family: system-ui, "Microsoft YaHei", sans-serif; margin: 24px; line-height: 1.7; }
+    .tab { display: inline-block; padding: 4px 10px; border: 1px solid #888; margin-bottom: 12px; }
+    input, button { font-size: 14px; padding: 4px 8px; margin-right: 8px; }
+    #edit-dialog { margin-top: 12px; padding: 8px; border: 1px solid #999; }
+  </style>
+</head>
+<body>
+  <h1>新增任务</h1>
+  <div role="tab" id="task-list-tab" class="tab">任务列表</div>
+  <div id="task-form">
+    <label for="task-name">任务名称</label>
+    <input id="task-name" type="text" placeholder="任务名称" autocomplete="off">
+    <button id="add-task" type="button">新增任务</button>
+    <button id="edit-task" type="button">编辑任务</button>
+  </div>
+  <div id="message" role="status"></div>
+  <ul id="task-list"></ul>
+  <div id="edit-dialog" role="dialog" style="display:none">
+    <p>编辑任务名称（仅本地测试数据）</p>
+    <input id="edit-name" type="text" placeholder="修改后的任务名称">
+    <button id="save-edit" type="button">保存修改</button>
+    <button id="cancel-edit" type="button">取消编辑</button>
+  </div>
+  <script>
+    var listEl = document.getElementById('task-list');
+    var messageEl = document.getElementById('message');
+    var nameInput = document.getElementById('task-name');
+    var editDialog = document.getElementById('edit-dialog');
+    var editInput = document.getElementById('edit-name');
+    var editingId = null;
+
+    function renderTasks(tasks) {
+      listEl.innerHTML = '';
+      for (var i = 0; i < tasks.length; i += 1) {
+        var li = document.createElement('li');
+        li.textContent = tasks[i].name;
+        listEl.appendChild(li);
+      }
+    }
+
+    function loadTasks() {
+      return fetch('/api/tasks')
+        .then(function (response) { return response.json(); })
+        .then(function (data) { renderTasks(data.tasks || []); });
+    }
+
+    document.getElementById('add-task').addEventListener('click', function () {
+      var raw = nameInput.value;
+      if (raw.trim().length === 0) {
+        messageEl.textContent = '任务名称不能为空';
+        return;
+      }
+      var payload = raw;
+      if (raw.length > 100) {
+        payload = raw.slice(0, 100);
+        nameInput.value = payload;
+      }
+      fetch('/api/tasks', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: payload })
+      })
+        .then(function (response) {
+          return response.json().then(function (data) { return { ok: response.ok, data: data }; });
+        })
+        .then(function (result) {
+          if (!result.ok) {
+            messageEl.textContent = (result.data && result.data.error) || '保存失败';
+            return;
+          }
+          messageEl.textContent = '保存成功';
+          var li = document.createElement('li');
+          li.textContent = payload;
+          listEl.appendChild(li);
+        })
+        .catch(function () { messageEl.textContent = '保存失败'; });
+    });
+
+    document.getElementById('edit-task').addEventListener('click', function () {
+      fetch('/api/tasks')
+        .then(function (response) { return response.json(); })
+        .then(function (data) {
+          var first = (data.tasks || [])[0];
+          if (!first) {
+            messageEl.textContent = '暂无可编辑任务';
+            return;
+          }
+          editingId = first.id;
+          editInput.value = first.name;
+          editDialog.style.display = 'block';
+        });
+    });
+
+    document.getElementById('save-edit').addEventListener('click', function () {
+      if (!editingId) return;
+      fetch('/api/tasks/' + encodeURIComponent(editingId), {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: editInput.value })
+      })
+        .then(function (response) { return response.json().then(function (data) { return { ok: response.ok, data: data }; }); })
+        .then(function (result) {
+          if (!result.ok) {
+            messageEl.textContent = (result.data && result.data.error) || '修改失败';
+            return;
+          }
+          editDialog.style.display = 'none';
+          editingId = null;
+          messageEl.textContent = '修改成功';
+          return loadTasks();
+        });
+    });
+
+    document.getElementById('cancel-edit').addEventListener('click', function () {
+      editDialog.style.display = 'none';
+      editingId = null;
+    });
+
+    loadTasks();
+  </script>
+</body>
+</html>
